@@ -4,14 +4,14 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
 
 from app.api.auth import router as auth_router
 from app.api.routes import router
+from app.api.projects import router as projects_router
 from app.api.users import router as users_router
 from app.core.config import get_settings
 from app.database.session import SessionLocal, ensure_schema
-from app.models.tables import ProcessingHistory, now
+from app.services import jobs, projects
 from app.services.knowledge import service as knowledge
 
 logging.basicConfig(level=logging.INFO)
@@ -19,11 +19,12 @@ settings = get_settings()
 settings.storage_dir.mkdir(parents=True, exist_ok=True)
 ensure_schema()
 
-# A job running when the process stopped will never finish; say so rather than show it as live.
+# A run that was going when the process stopped is paused, not lost: every line it finished is
+# already saved, and resuming it matches only the rest.
+jobs.recover_interrupted()
+# Uploads made before projects existed each become a project (only new columns are filled in).
 with SessionLocal() as db:
-    for job in db.scalars(select(ProcessingHistory).where(ProcessingHistory.status.in_(("queued", "running")))):
-        job.status, job.error, job.finished_at = "failed", "Server restarted during processing", now()
-    db.commit()
+    projects.backfill(db)
 # Historical BOQs queued or mid-way when the server stopped are picked up again.
 knowledge.resume_pending()
 
@@ -36,6 +37,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                    expose_headers=["Content-Disposition", "X-Auth-Error", "Retry-After"])
 app.include_router(auth_router)
 app.include_router(users_router)
+app.include_router(projects_router)
 app.include_router(router)
 
 

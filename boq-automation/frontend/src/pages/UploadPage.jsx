@@ -5,7 +5,8 @@ import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
 import { useAuth } from "../context/AuthContext";
-import ProjectAccess from "../components/ProjectAccess";
+import { useProject, useProjectPath } from "../context/ProjectContext";
+import { useProjectActions } from "../components/projectDialogs";
 import { ErrorNote, FileDrop, FileSummary, Guide, Modal, PageHeader, PreviewTable, Spinner } from "../components/ui";
 import ColumnMapping, { layoutOf, LayoutStatus } from "../components/ColumnMapping";
 
@@ -47,13 +48,16 @@ export default function UploadPage() {
   const [preview, setPreview] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const [mapping, setMapping] = useState(false);
-  const [access, setAccess] = useState(false);
   const { can } = useAuth();
+  const ctx = useProject();
+  const project = ctx?.project ?? null;
+  const to = useProjectPath();
+  const actions = useProjectActions(project, () => ctx?.refresh(), { withAccess: true });
   const canUpload = can("boq:upload");
   const canManageMaster = can("item_master:manage");
 
   const loadMasters = () => api.itemMasters().then(setMasters).catch((e) => setError(errorText(e)));
-  useEffect(() => { api.boqUploads().then(setBoqs).catch((e) => setError(errorText(e))); loadMasters(); }, []); // eslint-disable-line
+  useEffect(() => { api.boqUploads(project?.id).then(setBoqs).catch((e) => setError(errorText(e))); loadMasters(); }, [boqId]); // eslint-disable-line
 
   const boq = boqs.find((u) => u.id === boqId) ?? null;
   const master = masters.find((u) => u.id === masterId) ?? null;
@@ -68,7 +72,14 @@ export default function UploadPage() {
   async function upload(kind, f) {
     setBusy(kind); setError(null); setProgress(0);
     try {
-      if (kind === "boq") {
+      if (kind === "boq" && project) { // first workbook of a draft project
+        const p = await api.uploadRevision(project.id, f, setProgress);
+        await ctx.refresh();
+        const u = (await api.boqUploads(project.id)).find((x) => x.id === p.current_upload_id);
+        setBoqs(u ? [u] : []); setBoqId(p.current_upload_id);
+        if (layoutOf(u)?.needs_mapping) { setMapping(true); notify(`${u.filename} uploaded. Please confirm its columns.`); }
+        else notify(`${f.name} uploaded.`);
+      } else if (kind === "boq") {
         const u = await api.uploadBoq(f, setProgress);
         setBoqs([u, ...boqs]); setBoqId(u.id);
         const lay = layoutOf(u);
@@ -93,8 +104,8 @@ export default function UploadPage() {
   const ready = boq && !layoutOf(boq)?.needs_mapping && master?.status === "ready";
   return (
     <>
-      <PageHeader eyebrow="Step 1" title="Upload files" subtitle="Your originals are never modified; the app works on copies."
-        action={<button className="btn btn-primary" disabled={!ready} onClick={() => navigate("/mapping")}>Continue to mapping <ArrowRight size={15} /></button>} />
+      <PageHeader eyebrow={project ? undefined : "Step 1"} title={project ? "Setup" : "Upload files"} subtitle="Your originals are never modified; the app works on copies."
+        action={<button className="btn btn-primary" disabled={!ready} onClick={() => navigate(to("/mapping"))}>Continue to mapping <ArrowRight size={15} /></button>} />
       <Guide id="upload">Upload the BOQ to map and the Item Master. Completed, verified BOQs go to the <Link className="font-medium underline" to="/knowledge">knowledge base</Link> instead,
         where they guide future mappings.</Guide>
       <ErrorNote text={error} />
@@ -105,12 +116,15 @@ export default function UploadPage() {
             <>
               <FileSummary name={boq.filename} status={layoutOf(boq)?.needs_mapping ? "review" : "ready"}
                 meta={`${mb(boq.size_bytes)} · Worksheet: ${boq.selected_sheet}`}
-                action={<button className="btn btn-ghost btn-sm" onClick={() => setReplacing("boq")}>Change</button>} />
+                action={project
+                  ? (canUpload && !project.archived && project.status !== "paused" && project.status !== "processing" &&
+                    <button className="btn btn-ghost btn-sm" onClick={() => actions.open("revise")}>Upload revised BOQ</button>)
+                  : <button className="btn btn-ghost btn-sm" onClick={() => setReplacing("boq")}>Change</button>} />
               <LayoutStatus upload={boq} onEdit={() => setMapping(true)} />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
                 {boq.has_macros ? <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-emerald-600" /> Macros detected; exports keep them intact</span> : <span />}
                 <span className="flex gap-1">
-                  <button className="btn btn-ghost btn-sm" onClick={() => setAccess(true)}><Users size={14} /> Access</button>
+                  {project && <button className="btn btn-ghost btn-sm" onClick={() => actions.open("access")}><Users size={14} /> Access</button>}
                   <button className="btn btn-ghost btn-sm" onClick={openPreview} disabled={previewing}><Eye size={14} /> {previewing ? "Loading" : "Preview"}</button>
                 </span>
               </div>
@@ -118,7 +132,7 @@ export default function UploadPage() {
           ) : (
             <>
               {canUpload && <FileDrop accept=".xlsx,.xlsm" label="Drop the BOQ here, or browse" hint=".xlsx or .xlsm" busy={busy === "boq"} progress={progress} onFile={(f) => upload("boq", f)} />}
-              <Previous items={boqs} value={boqId} onPick={(id) => { setBoqId(id); setReplacing(null); }} label={(u) => `${u.filename} (#${u.id})`} />
+              {!project && <Previous items={boqs} value={boqId} onPick={(id) => { setBoqId(id); setReplacing(null); }} label={(u) => `${u.filename} (#${u.id})`} />}
             </>
           )}
         </Panel>
@@ -139,10 +153,10 @@ export default function UploadPage() {
         </Panel>
       </div>
 
-      {access && boq && <ProjectAccess upload={boq} onClose={() => setAccess(false)} />}
+      {actions.dialogs}
       {mapping && boq && (
         <ColumnMapping upload={boq} onClose={() => setMapping(false)}
-          onSaved={(u, sum) => { setBoqs(boqs.map((x) => (x.id === u.id ? u : x))); refreshProgress();
+          onSaved={(u, sum) => { setBoqs(boqs.map((x) => (x.id === u.id ? u : x))); refreshProgress(); ctx?.refresh();
             notify(`${sum.lines} BOQ items found in "${u.selected_sheet}".`); }} />
       )}
       {preview && (

@@ -3,11 +3,12 @@ import logging
 import shutil
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import defaultdict
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.database.session import SessionLocal
@@ -15,6 +16,7 @@ from app.models.tables import (
     BOQDescription, ComponentMapping, ExportRecord, ItemMasterComponent, ItemMasterUpload, MappingApproval,
     ProcessingHistory, now,
 )
+from app.services import projects
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
 from app.services.ai_matching.providers import AI_MODES
 from app.services.ai_matching.requirements import build_requirement, precedent_key
@@ -29,7 +31,8 @@ from app.services.knowledge import service as knowledge
 from app.services.validation import validator
 
 log = logging.getLogger(__name__)
-executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="boq-job")
+# Runs of different projects go side by side up to MAX_CONCURRENT_JOBS; the rest wait queued.
+executor = ThreadPoolExecutor(max_workers=max(1, get_settings().max_concurrent_jobs), thread_name_prefix="boq-job")
 _index_lock = threading.Lock()
 
 
@@ -183,89 +186,342 @@ def _engine(db, job: ProcessingHistory, ai_client=None, failure_limit: int = 0) 
         knowledge=None if kb.empty else kb), ai_client=ai_client, ai_failure_limit=failure_limit)
 
 
+# Fields of a mapping copied forward to the next version of a project.
+_MAPPING_FIELDS = ("item_no", "item_brief", "cost_sheet_type", "class_name", "cost", "confidence", "selection_type",
+                   "reason", "scope_label", "flags", "source", "status", "master_cost_sheet_type", "ai_cost_sheet_type",
+                   "classification_source", "classification_note", "evidence")
+
+
+def _carry_line(db, job: ProcessingHistory, line: SalesLine, old: BOQDescription, version: int | None) -> BOQDescription:
+    """Continue an unchanged line from the previous version: its components, every review
+    decision on them (approved, rejected, manual) and the engineer's notes. Nothing is re-matched."""
+    notes = list(old.notes or [])
+    if (old.quantity or 0) != (line.row.billable_qty or 0):
+        notes.append(f"Quantity changed from {old.quantity:g} to {line.row.billable_qty:g} in this version; "
+                     "components and decisions kept")
+    desc = BOQDescription(
+        job_id=job.id, row_number=line.row.row, unique_no=line.row.unique_no, description=old.description,
+        context=line.context, cost_sheet_type=line.row.cost_sheet_type, uom=old.uom, quantity=line.row.billable_qty,
+        status=old.status, skip_reason=old.skip_reason, requirements=old.requirements,
+        requirements_edited=old.requirements_edited, candidates=old.candidates, unmatched=old.unmatched, notes=notes,
+        existing_children=[{"item_no": c.item_no, "item_brief": c.item_brief, "cost_sheet_type": c.cost_sheet_type,
+                            "class_name": c.class_name, "unique_no": c.unique_no} for c in line.children],
+        flagged=old.flagged, flag_note=old.flag_note, engine=old.engine, carried_from_id=old.id, edits=old.edits or {})
+    for m in old.mappings:
+        desc.mappings.append(ComponentMapping(**{f: getattr(m, f) for f in _MAPPING_FIELDS}))
+    db.add(desc)
+    db.flush()
+    db.add(MappingApproval(job_id=job.id, description_id=desc.id, action="carried_over",
+                           detail={"from_job": old.job_id, "from_description": old.id, "version": version,
+                                   "approved": [m.item_no for m in old.mappings if m.status == "approved"]}))
+    return desc
+
+
+def _carry_pool(db, job: ProcessingHistory) -> dict:
+    """Lines of the run this revision continues, by identity, oldest first."""
+    pool = defaultdict(list)
+    if not job.carried_from_job_id:
+        return pool
+    old = db.scalars(select(BOQDescription).where(BOQDescription.job_id == job.carried_from_job_id)
+                     .order_by(BOQDescription.row_number)).all()
+    for d in old:
+        if d.status not in ("mapped", "incomplete"):  # decided before matching; worked out again cheaply
+            pool[projects.line_key(d)].append(d)
+    return pool
+
+
+def _pause_requested(db, job_id: int) -> bool:
+    return bool(db.scalar(select(ProcessingHistory.pause_requested).where(ProcessingHistory.id == job_id)))
+
+
+# In-process signals, so a line that has not started yet never starts once a pause is asked for
+# (the database flag is the durable record of the same request).
+_signals: dict[int, threading.Event] = {}
+_threads: set[int] = set()  # runs a worker thread is still inside
+_threads_lock = threading.Lock()
+
+
+def _signal(job_id: int) -> threading.Event:
+    with _threads_lock:
+        return _signals.setdefault(job_id, threading.Event())
+
+
+def busy(job_id: int) -> bool:
+    """A worker is still finishing this run (saving its last lines)."""
+    with _threads_lock:
+        return job_id in _threads
+
+
+def _should_stop(db, job_id: int) -> bool:
+    """Asked to pause, or taken over (marked paused by recovery while this thread still ran)."""
+    row = db.execute(select(ProcessingHistory.pause_requested, ProcessingHistory.status)
+                     .where(ProcessingHistory.id == job_id)).one()
+    return bool(row[0]) or row[1] not in ("running", "pausing")
+
+
+def _sync_project(job_id: int, note: str = "") -> None:
+    try:
+        with SessionLocal() as db:
+            job = db.get(ProcessingHistory, job_id)
+            if job is not None:
+                projects.sync(db, projects.project_of_job(db, job), note=note)
+                db.commit()
+    except Exception:  # status display only; never fail a run over it
+        log.exception("Updating the project status of run %s failed", job_id)
+
+
 def run_job(job_id: int, ai_client=None) -> None:
+    """Map one run, line by line. Every line's result is committed as soon as it is ready, which
+    makes each line a checkpoint: a pause (or a crash) loses nothing finished, and a resumed run
+    only matches the lines it has no result for yet."""
     with SessionLocal() as db:
         job = db.get(ProcessingHistory, job_id)
-        job.status = "running"
+        if job is None or job.status != "queued":  # paused before it started, or already taken
+            return
+        with _threads_lock:
+            if job_id in _threads:
+                return
+            _threads.add(job_id)
+        job.status, job.error, job.finished_at = "running", None, None
         db.commit()
+    try:
+        _run(job_id, ai_client)
+    finally:
+        with _threads_lock:
+            _threads.discard(job_id)
+
+
+def _run(job_id: int, ai_client=None) -> None:
+    _sync_project(job_id)
+    stop = _signal(job_id)
+    stop.clear()
+    paused = taken_over = False
+    with SessionLocal() as db:
+        job = db.get(ProcessingHistory, job_id)
         try:
             cfg = job.config
             settings = get_settings()
             parsed = parse_boq(job.boq.stored_path, job.sheet, boq_layout(job.boq, job.sheet))
+            done = set(db.scalars(select(BOQDescription.row_number).where(BOQDescription.job_id == job.id)))
             engine = _engine(db, job, ai_client, settings.ai_failure_limit)
             kb = engine.config.knowledge
             job.total = len(parsed.lines)
-            job.summary = {"warnings": parsed.warnings, "knowledge": {
+            job.processed = len(done)
+            summary = dict(job.summary or {})
+            summary.update(warnings=parsed.warnings, knowledge={
                 "historical_descriptions": sum(p.source == "historical" for p in kb.parents) if kb else 0,
-                "approved_descriptions": sum(p.source != "historical" for p in kb.parents) if kb else 0}}
+                "approved_descriptions": sum(p.source != "historical" for p in kb.parents) if kb else 0})
+            if done:
+                summary["resumed"] = summary.get("resumed", 0) + 1
+            job.summary = summary
             db.commit()
             warm_indexes(engine.indexes, cfg["cost_sheet_types"])
-            counts: dict[str, int] = {}
             threshold = cfg["confidence_threshold"]
+            carry = _carry_pool(db, job)
+            version = job.boq.version
 
             def store(line: SalesLine, result: LineResult, status: str = "", manual: bool | None = None) -> None:
                 desc = _store_result(db, job, line, result, threshold,
                                      cfg["manual_low_confidence"] if manual is None else manual)
                 if status:
                     desc.status = status
-                key = f"{desc.status}:{line.row.cost_sheet_type}"
-                counts[key] = counts.get(key, 0) + 1
                 job.processed += 1
                 db.commit()
 
             to_match, flags = [], {}
             zero_rule = cfg.get("zero_quantity", "review")
-            skipped_unit_qty = zero_qty = 0
+            skipped_unit_qty = zero_qty = carried = 0
+            eligible = 0
             for line in parsed.lines:
+                # Counted over the whole BOQ, also for lines a resumed run already has.
+                finished_line = line.row.row in done
                 if line.is_mapped and not cfg.get("reprocess_mapped"):
-                    req = build_requirement(line)
-                    store(line, LineResult(req, in_scope=False, skip_reason="Already has components; preserved"),
-                          "mapped", True)
+                    if not finished_line:
+                        req = build_requirement(line)
+                        store(line, LineResult(req, in_scope=False, skip_reason="Already has components; preserved"),
+                              "mapped", True)
                     continue
                 # Mandatory: unit AND quantity on this line itself, or it is never matched.
                 ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw, zero_rule)
                 if not ok.eligible:
                     skipped_unit_qty += 1
-                    store(line, LineResult(build_requirement(line), in_scope=False, skip_reason=ok.reason),
-                          "incomplete", True)
+                    if not finished_line:
+                        store(line, LineResult(build_requirement(line), in_scope=False, skip_reason=ok.reason),
+                              "incomplete", True)
                     continue
+                eligible += 1
                 if ok.flag:
                     zero_qty += 1
+                if finished_line:
+                    continue
+                bucket = carry.get(projects._key(line))
+                if bucket:  # a zero-quantity line carries its earlier flag with it
+                    _carry_line(db, job, line, bucket.pop(0), version)
+                    carried += 1
+                    job.processed += 1
+                    db.commit()
+                    continue
+                if ok.flag:
                     flags[line.row.row] = ok.flag
                 to_match.append(line)
-            job.summary = {**job.summary, "eligibility": {
-                "identified": len(parsed.lines), "eligible": len(to_match), "skipped_unit_qty": skipped_unit_qty,
-                "zero_quantity": zero_qty, "zero_quantity_rule": zero_rule}}
+            summary = dict(job.summary)
+            summary["eligibility"] = {
+                "identified": len(parsed.lines), "eligible": eligible, "skipped_unit_qty": skipped_unit_qty,
+                "zero_quantity": zero_qty, "zero_quantity_rule": zero_rule}
+            if job.carried_from_job_id:
+                prev = summary.get("revision", {})
+                summary["revision"] = {"from_job": job.carried_from_job_id,
+                                       "carried_over": prev.get("carried_over", 0) + carried,
+                                       "matched_again": prev.get("matched_again", 0) + len(to_match)}
+            job.summary = summary
             db.commit()
             # Each AI call is mostly waiting on the network, so lines run side by side. The
             # database is only touched from this thread; rows are listed by row number, so the
             # order they finish in does not matter.
             workers = max(1, settings.ai_concurrency) if job.mode in AI_MODES else 1
+
+            def match(line):
+                if stop.is_set():  # paused: lines that have not started yet do not start
+                    raise CancelledError()
+                return engine.match_line(line)
+
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"job{job_id}-line") as pool:
-                futures = {pool.submit(engine.match_line, line): line for line in to_match}
+                futures = {pool.submit(match, line): line for line in to_match}
                 for fut in as_completed(futures):
-                    line, result = futures[fut], fut.result()
+                    try:
+                        line, result = futures[fut], fut.result()
+                    except CancelledError:
+                        continue
                     if line.row.row in flags:
                         for sel in result.selections:
                             sel.flags.append(flags[line.row.row])
                         result.notes.append(flags[line.row.row])
-                    store(line, result)
+                    store(line, result)  # also the checkpoint for lines already being matched
+                    if not paused and (stop.is_set() or _should_stop(db, job_id)):
+                        paused = True  # no new lines start; the ones in flight finish and are kept
+                        stop.set()
+                        for f in futures:
+                            f.cancel()
+            counts = {f"{st}:{t}": n for st, t, n in db.execute(
+                select(BOQDescription.status, BOQDescription.cost_sheet_type, func.count())
+                .where(BOQDescription.job_id == job.id).group_by(BOQDescription.status, BOQDescription.cost_sheet_type))}
             job.summary = {**job.summary, "counts": counts}
-            job.status = "completed"
+            status_now = db.scalar(select(ProcessingHistory.status).where(ProcessingHistory.id == job_id))
+            if status_now not in ("running", "pausing"):
+                taken_over = True  # recovery already marked it; leave its status alone
+            elif paused or (_pause_requested(db, job_id) and job.processed < job.total):
+                job.status, paused = "paused", True
+            else:
+                job.status = "completed"
+            job.pause_requested = False
         except Exception as e:
             log.exception("Job %s failed", job_id)
             db.rollback()
             job = db.get(ProcessingHistory, job_id)
-            job.status, job.error = "failed", str(e)
-        job.finished_at = now()
+            if job.status in ("running", "pausing"):  # not when recovery already took the run over
+                job.status, job.error, job.pause_requested = "failed", str(e), False
+            else:
+                taken_over = True
+        if not taken_over:
+            job.finished_at = now()
         db.commit()
+    _sync_project(job_id, "Paused at a checkpoint" if paused and not taken_over else "")
+
+
+def recover_interrupted() -> int:
+    """At startup: a run that was going when the process stopped is paused, not lost. Every
+    line it finished is already saved, and resuming it matches only the rest."""
+    with SessionLocal() as db:
+        rows = db.scalars(select(ProcessingHistory).where(
+            ProcessingHistory.status.in_(("queued", "running", "pausing")))).all()
+        for job in rows:
+            _signal(job.id).set()  # a worker of this process that is somehow still going stops too
+            job.status, job.pause_requested, job.finished_at = "paused", False, now()
+            job.error = "Interrupted by a server restart. Resume the project to continue; finished lines are kept."
+            projects.sync(db, projects.project_of_job(db, job), note="Interrupted by a server restart", touched=False)
+        db.commit()
+        return len(rows)
+
+
+def submit(job_id: int) -> None:
+    executor.submit(run_job, job_id)
+
+
+def create_run(db, project, boq, item_master_upload_id: int, config: dict, sheet: str, user_id: int | None,
+               carried_from: int | None = None) -> ProcessingHistory:
+    """A queued run for a project (the caller commits, then submit()s). The database refuses a
+    second active run of the same project (IntegrityError)."""
+    job = ProcessingHistory(boq_upload_id=boq.id, item_master_upload_id=item_master_upload_id, sheet=sheet,
+                            config=config, mode=get_settings().resolved_ai_mode, created_by=user_id,
+                            project_id=project.id, carried_from_job_id=carried_from)
+    db.add(job)
+    db.flush()
+    project.current_job_id, project.paused = job.id, False
+    note = f"Mapping started (version {boq.version})"
+    if carried_from:
+        note += "; unchanged lines keep their components and decisions"
+    projects.sync(db, project, user_id, note)
+    return job
+
+
+def request_pause(db, job: ProcessingHistory) -> str:
+    """Stop scheduling new lines. A queued run pauses at once; a running one at its next
+    checkpoint (lines already being matched finish and are saved). Returns the new status."""
+    if job.status == "queued":
+        job.status = "paused"
+    elif job.status == "running":
+        job.status, job.pause_requested = "pausing", True
+        _signal(job.id).set()
+    return job.status
+
+
+def resume(db, job: ProcessingHistory) -> bool:
+    """Queue a paused, interrupted or failed run again. Finished lines are kept and skipped."""
+    if job.status not in ("paused", "failed") or busy(job.id):
+        return False
+    job.status, job.error, job.pause_requested = "queued", None, False
+    return True
+
+
+def rerun_lines(job_id: int, description_ids: list[int], user_id: int | None, ai_client=None) -> None:
+    """Match selected lines again in the background. Approved and manual components are kept."""
+    with SessionLocal() as db:
+        job = db.get(ProcessingHistory, job_id)
+        done = failed = 0
+        for did in description_ids:
+            if _pause_requested(db, job_id):
+                break
+            desc = db.get(BOQDescription, did)
+            if desc is None or desc.job_id != job_id or desc.status == "incomplete":
+                continue
+            try:
+                regenerate(db, desc, user_id, ai_client)
+                db.commit()
+                done += 1
+            except Exception:
+                log.exception("Re-running line %s failed", did)
+                db.rollback()
+                failed += 1
+            job.summary = {**(job.summary or {}), "rerun": {"total": len(description_ids), "done": done, "failed": failed}}
+            db.commit()
+        job.status, job.pause_requested = "completed", False
+        db.commit()
+    _sync_project(job_id)
 
 
 def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) -> None:
-    """Re-run one line, honouring engineer-edited requirements."""
+    """Re-run one line, honouring engineer-edited requirements and edited line fields."""
     job = db.get(ProcessingHistory, desc.job_id)
     parsed = parse_boq(job.boq.stored_path, job.sheet, boq_layout(job.boq, job.sheet))
     line = next(l for l in parsed.lines if l.row.row == desc.row_number)
+    edited = (desc.edits or {}).get("original", {})
+    if "description" in edited:
+        line.row.description = desc.description
+    if "uom" in edited:
+        line.row.uom = desc.uom
+    if "quantity" in edited:
+        line.row.billable_qty, line.row.qty_state, line.row.qty_raw = desc.quantity, \
+            ("valid" if desc.quantity else "zero"), f"{desc.quantity:g}"
     cfg = job.config
     engine = _engine(db, job, ai_client)
     if desc.requirements_edited:
@@ -287,6 +543,9 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
     db.add(MappingApproval(job_id=job.id, description_id=desc.id, action="regenerate", user_id=user_id,
                            detail={"previous": [m.item_no for m in desc.mappings], "kept": sorted(kept)}))
     desc.mappings = [m for m in desc.mappings if m.item_no in kept]
+    # Delete the dropped suggestions before inserting new ones: the same item suggested again
+    # would otherwise collide with its old row (unique per line and item).
+    db.flush()
     for s in result.selections:
         if s.component.item_no not in kept:
             desc.mappings.append(mapping_from_selection(s, cfg["confidence_threshold"], cfg["manual_low_confidence"]))

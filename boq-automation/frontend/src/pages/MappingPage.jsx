@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRight, Cpu, Play, Plus } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
+import { useProject, useProjectPath } from "../context/ProjectContext";
 import {
   COST_SHEET_TIP, Disclosure, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, MetricStrip, Modal, PageHeader, Progress,
   Spinner, Status,
@@ -12,6 +13,7 @@ import { inScope, live, lineStatus, missingUnitQty } from "../utils/status";
 
 function RunSettings({ onStarted, onCancel }) {
   const { options, boqId, masterId } = useWork();
+  const to = useProjectPath();
   const [boq, setBoq] = useState(null);
   const [master, setMaster] = useState(null);
   const [types, setTypes] = useState([]);
@@ -36,7 +38,7 @@ function RunSettings({ onStarted, onCancel }) {
 
   if (!boq || master?.status !== "ready") {
     return <Empty icon={<Cpu size={20} />} title="Upload both workbooks first" text="Mapping needs a BOQ and a ready Item Master."
-      action={<Link className="btn btn-primary" to="/upload">Go to uploads</Link>} />;
+      action={<Link className="btn btn-primary" to={to("/upload")}>Go to setup</Link>} />;
   }
 
   async function start() {
@@ -98,10 +100,11 @@ function RunSettings({ onStarted, onCancel }) {
 
 function LineDrawer({ d, onClose }) {
   const navigate = useNavigate();
+  const to = useProjectPath();
   const ms = live(d);
   return (
     <Drawer title={d.description} subtitle={`Row ${d.row_number} · ${d.cost_sheet_type}`} onClose={onClose}
-      footer={missingUnitQty(d) ? undefined : <button className="btn btn-primary" onClick={() => navigate(`/review?line=${d.id}`)}>Review this line <ArrowRight size={15} /></button>}>
+      footer={missingUnitQty(d) ? undefined : <button className="btn btn-primary" onClick={() => navigate(to(`/review?line=${d.id}`))}>Review this line <ArrowRight size={15} /></button>}>
       {d.context.length > 0 && <p className="mb-5 text-sm text-slate-500">Under: {d.context[0]}</p>}
       {d.flagged && d.flag_note && (
         <div className="mb-5 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -147,6 +150,9 @@ export default function MappingPage() {
   const { jobId, setJobId, refreshProgress } = useWork();
   const { notify } = useFeedback();
   const navigate = useNavigate();
+  const to = useProjectPath();
+  const ctx = useProject();
+  const projectId = ctx?.project?.id;
   const [jobs, setJobs] = useState(null);
   const [job, setJob] = useState(null);
   const [descs, setDescs] = useState([]);
@@ -155,7 +161,7 @@ export default function MappingPage() {
   const [open, setOpen] = useState(null);
   const [showAll, setShowAll] = useState(false);
 
-  useEffect(() => { api.jobs().then(setJobs).catch((e) => setError(errorText(e))); }, [jobId]);
+  useEffect(() => { api.jobs(projectId).then(setJobs).catch((e) => setError(errorText(e))); }, [jobId, projectId]);
 
   const poll = useCallback(() => {
     if (!jobId) return () => undefined;
@@ -167,14 +173,16 @@ export default function MappingPage() {
         if (!live) return;
         setJob(j);
         setDescs(await api.descriptions(jobId));
-        if (j.status === "queued" || j.status === "running") timer = setTimeout(tick, 1200);
-        else { refreshProgress(); api.jobs().then((l) => { if (live) setJobs(l); }).catch(() => undefined); }
+        if (["queued", "running", "pausing"].includes(j.status)) timer = setTimeout(tick, 1200);
+        else { refreshProgress(); ctx?.refresh(); api.jobs(projectId).then((l) => { if (live) setJobs(l); }).catch(() => undefined); }
       } catch (e) { if (live) setError(errorText(e)); }
     };
     tick();
     return () => { live = false; clearTimeout(timer); };
   }, [jobId]); // eslint-disable-line
-  useEffect(() => poll(), [poll]);
+  // Poll again whenever the run's state changes elsewhere (resumed or paused from the header).
+  const runState = ctx?.project?.current_job?.status;
+  useEffect(() => poll(), [poll, runState]);
 
   const scoped = useMemo(() => descs.filter(inScope), [descs]);
   const counts = useMemo(() => {
@@ -187,8 +195,9 @@ export default function MappingPage() {
     };
   }, [scoped]);
 
-  const started = (j) => { setConfiguring(false); setJob(j); setDescs([]); setJobId(j.id); notify(`Run #${j.id} started.`); };
-  const running = job?.status === "queued" || job?.status === "running";
+  const started = (j) => { setConfiguring(false); setJob(j); setDescs([]); setJobId(j.id); ctx?.refresh(); notify(`Run #${j.id} started.`); };
+  const running = ["queued", "running", "pausing"].includes(job?.status);
+  const stopped = job?.status === "paused";
   const incomplete = useMemo(() => descs.filter(missingUnitQty), [descs]);
   const listed = useMemo(() => descs.filter((d) => inScope(d) || missingUnitQty(d)), [descs]);
   const rows = showAll ? descs : listed;
@@ -211,20 +220,23 @@ export default function MappingPage() {
           <select className="input !w-auto text-[13px]" aria-label="Processing run" value={jobId} onChange={(e) => setJobId(Number(e.target.value))}>
             {jobs.map((j) => <option key={j.id} value={j.id}>Run #{j.id}{j.status !== "completed" ? ` (${j.status})` : ""}</option>)}
           </select>
-          <button className="btn btn-secondary" onClick={() => setConfiguring(true)}><Plus size={15} /> New run</button>
-          {job.status === "completed" && <button className="btn btn-primary" onClick={() => navigate("/review")}>Review components <ArrowRight size={15} /></button>}
+          <button className="btn btn-secondary" disabled={running || stopped || ctx?.project?.paused} onClick={() => setConfiguring(true)}><Plus size={15} /> New run</button>
+          {job.status === "completed" && <button className="btn btn-primary" onClick={() => navigate(to("/review"))}>Review components <ArrowRight size={15} /></button>}
         </>} />
       <ErrorNote text={error ?? job.error} />
       {job.status === "completed" && <Guide id="mapping">The engine has identified components for each BOQ line. Open a line to see what was found, then review and approve.</Guide>}
 
-      {running ? (
+      {running || stopped ? (
         <div className="card p-6">
           <div className="mb-3 flex items-center justify-between text-sm">
-            <Status status="running" />
+            <Status status={job.status === "queued" ? "queued" : job.status} />
             <span className="tabular-nums text-slate-500">{job.processed} of {job.total || "…"} lines</span>
           </div>
           <Progress value={job.total ? (job.processed / job.total) * 100 : 3} />
-          <p className="mt-3 text-xs text-slate-500">You can leave this page; mapping continues in the background.</p>
+          <p className="mt-3 text-xs text-slate-500">{stopped
+            ? "Mapping is paused. Every line mapped so far is saved; resuming maps only the remaining lines."
+            : job.status === "pausing" ? "Finishing the lines already being matched, then pausing…"
+              : "You can leave this page or open another project; mapping continues in the background."}</p>
         </div>
       ) : (
         <MetricStrip items={[
@@ -261,7 +273,7 @@ export default function MappingPage() {
           </table>
         </div>
       )}
-      {hidden > 0 && !running && (
+      {hidden > 0 && !running && !stopped && (
         <button className="btn btn-ghost btn-sm mt-3" onClick={() => setShowAll(!showAll)}>
           {showAll ? "Hide lines outside this run's scope" : `Show ${hidden} line${hidden > 1 ? "s" : ""} out of scope or already mapped`}
         </button>

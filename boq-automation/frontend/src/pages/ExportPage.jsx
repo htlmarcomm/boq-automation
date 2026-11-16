@@ -5,6 +5,7 @@ import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
 import { useAuth } from "../context/AuthContext";
+import { useProject, useProjectPath } from "../context/ProjectContext";
 import { dateText, Disclosure, Empty, ErrorNote, Guide, PageHeader, Spinner, Status } from "../components/ui";
 import { inScope, live } from "../utils/status";
 
@@ -60,14 +61,17 @@ export default function ExportPage() {
   const { jobId, setJobId, refreshProgress } = useWork();
   const { notify, confirm } = useFeedback();
   const { can } = useAuth();
+  const ctx = useProject();
+  const projectId = ctx?.project?.id;
+  const to = useProjectPath();
   const [jobs, setJobs] = useState([]);
   const [records, setRecords] = useState(null);
   const [descs, setDescs] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
-  const load = () => api.exports().then(setRecords).catch((e) => setError(errorText(e)));
-  useEffect(() => { load(); api.jobs().then(setJobs).catch((e) => setError(errorText(e))); }, []);
+  const load = () => api.exports(projectId).then(setRecords).catch((e) => setError(errorText(e)));
+  useEffect(() => { load(); api.jobs(projectId).then(setJobs).catch((e) => setError(errorText(e))); }, [projectId]); // eslint-disable-line
   useEffect(() => { if (jobId) api.descriptions(jobId).then(setDescs).catch(() => setDescs([])); }, [jobId]);
 
   const mappings = descs.filter(inScope).flatMap(live);
@@ -83,7 +87,7 @@ export default function ExportPage() {
     setBusy(true); setError(null);
     try {
       const rec = await api.exportJob(jobId);
-      await load(); refreshProgress();
+      await load(); refreshProgress(); ctx?.refresh();
       if (rec.status === "verified") notify(`Export #${rec.id} is verified and ready to download.`);
       else notify(`Export #${rec.id} failed verification. See the reasons on this page.`, "error");
     } catch (e) {
@@ -103,14 +107,14 @@ export default function ExportPage() {
             <option value="" disabled>Select a run</option>
             {completed.map((j) => <option key={j.id} value={j.id}>Run #{j.id}</option>)}
           </select>
-          <button className="btn btn-primary" disabled={!jobId || busy || !approved || !can("export:run")} onClick={run}><FileOutput size={15} /> {busy ? "Exporting…" : "Export approved"}</button>
+          <button className="btn btn-primary" disabled={!jobId || busy || !approved || !can("export:run") || ctx?.project?.paused} onClick={run}><FileOutput size={15} /> {busy ? "Exporting…" : "Export approved"}</button>
         </>} />
       <ErrorNote text={error} />
       {jobId && <Guide id="export">Exporting inserts every approved component directly below its BOQ line, highlighted yellow, with its description and
         Item No. from the Item Master and its reviewed Cost Sheet Type. Everything else in the workbook stays as it was.</Guide>}
       {jobId && !approved && descs.length > 0 && (
         <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          Run #{jobId} has no approved components yet. <Link className="font-medium underline" to="/review">Review and approve</Link> them first.
+          Run #{jobId} has no approved components yet. <Link className="font-medium underline" to={to("/review")}>Review and approve</Link> them first.
         </div>
       )}
 

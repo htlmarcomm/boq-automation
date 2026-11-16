@@ -17,7 +17,8 @@ from app.core.permissions import has_permission, permissions_for
 from app.core.security import TokenError, decode_access_token
 from app.database.session import get_db
 from app.models.tables import (
-    AuthSession, BOQDescription, BOQUpload, ComponentMapping, ExportRecord, ProcessingHistory, ProjectMember, User,
+    AuthSession, BOQDescription, BOQProject, BOQUpload, ComponentMapping, ExportRecord, ProcessingHistory,
+    ProjectAssignment, User,
 )
 
 
@@ -74,21 +75,39 @@ def user_permissions(user: User) -> list[str]:
     return sorted(permissions_for(user.role))
 
 
-# ---- project (BOQ) ownership ----
-# A BOQ upload is the project: its runs, descriptions, mappings and exports belong to it.
-def visible_boq_ids(user: User):
+# ---- project ownership ----
+# A project owns its workbook versions and runs; descriptions, mappings and exports belong to a
+# run. Every lookup by id goes through the project, so ids from another project read as absent.
+def visible_project_ids(user: User):
     """None when the user can open every project; otherwise a subquery of the ids they can."""
     if can(user, "projects:view_all"):
         return None
-    assigned = select(ProjectMember.boq_upload_id).where(ProjectMember.user_id == user.id)
-    return select(BOQUpload.id).where(or_(BOQUpload.uploaded_by == user.id, BOQUpload.id.in_(assigned)))
+    assigned = select(ProjectAssignment.project_id).where(ProjectAssignment.user_id == user.id)
+    return select(BOQProject.id).where(or_(BOQProject.created_by == user.id, BOQProject.id.in_(assigned)))
 
 
-def can_open_boq(db: Session, user: User, boq: BOQUpload) -> bool:
-    if can(user, "projects:view_all") or boq.uploaded_by == user.id:
+def can_open_project(db: Session, user: User, project: BOQProject | None) -> bool:
+    if project is None:
+        return False
+    if can(user, "projects:view_all") or project.created_by == user.id:
         return True
-    return db.scalar(select(ProjectMember.id).where(ProjectMember.boq_upload_id == boq.id,
-                                                    ProjectMember.user_id == user.id)) is not None
+    return db.scalar(select(ProjectAssignment.id).where(ProjectAssignment.project_id == project.id,
+                                                        ProjectAssignment.user_id == user.id)) is not None
+
+
+def can_open_boq(db: Session, user: User, boq: BOQUpload | None) -> bool:
+    return boq is not None and can_open_project(db, user, db.get(BOQProject, boq.project_id) if boq.project_id else None)
+
+
+def can_manage_project(user: User, project: BOQProject) -> bool:
+    return project.created_by == user.id or can(user, "projects:manage")
+
+
+def project_for(db: Session, user: User, pid: int) -> BOQProject:
+    p = db.get(BOQProject, pid)
+    if p is None or not can_open_project(db, user, p):
+        raise HTTPException(404, "Project not found")
+    return p
 
 
 def boq_for(db: Session, user: User, uid: int) -> BOQUpload:
@@ -98,38 +117,37 @@ def boq_for(db: Session, user: User, uid: int) -> BOQUpload:
     return boq
 
 
+def _job_project(db: Session, job: ProcessingHistory) -> BOQProject | None:
+    pid = job.project_id or (job.boq.project_id if job.boq else None)
+    return db.get(BOQProject, pid) if pid else None
+
+
 def job_for(db: Session, user: User, jid: int) -> ProcessingHistory:
     job = db.get(ProcessingHistory, jid)
-    if job is None or not can_open_boq(db, user, job.boq):
+    if job is None or not can_open_project(db, user, _job_project(db, job)):
         raise HTTPException(404, "Job not found")
     return job
 
 
 def description_for(db: Session, user: User, did: int) -> BOQDescription:
     desc = db.get(BOQDescription, did)
-    if desc is None:
-        raise HTTPException(404, "Description not found")
-    job = db.get(ProcessingHistory, desc.job_id)
-    if job is None or not can_open_boq(db, user, job.boq):
+    job = db.get(ProcessingHistory, desc.job_id) if desc else None
+    if job is None or not can_open_project(db, user, _job_project(db, job)):
         raise HTTPException(404, "Description not found")
     return desc
 
 
 def mapping_for(db: Session, user: User, mid: int) -> ComponentMapping:
     m = db.get(ComponentMapping, mid)
-    if m is None:
-        raise HTTPException(404, "Mapping not found")
-    job = db.get(ProcessingHistory, m.description.job_id)
-    if job is None or not can_open_boq(db, user, job.boq):
+    job = db.get(ProcessingHistory, m.description.job_id) if m else None
+    if job is None or not can_open_project(db, user, _job_project(db, job)):
         raise HTTPException(404, "Mapping not found")
     return m
 
 
 def export_for(db: Session, user: User, eid: int) -> ExportRecord:
     rec = db.get(ExportRecord, eid)
-    if rec is None:
-        raise HTTPException(404, "Export not found")
-    job = db.get(ProcessingHistory, rec.job_id)
-    if job is None or not can_open_boq(db, user, job.boq):
+    job = db.get(ProcessingHistory, rec.job_id) if rec else None
+    if job is None or not can_open_project(db, user, _job_project(db, job)):
         raise HTTPException(404, "Export not found")
     return rec

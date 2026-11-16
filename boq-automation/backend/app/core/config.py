@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     ai_concurrency: int = 6
     # A call that takes longer than this fails over to rule scoring instead of stalling the job.
     ai_timeout_seconds: int = 60
+    # Mapping runs (projects) processed at the same time; others wait in the queue. Each run
+    # still sends up to AI_CONCURRENCY lines at once, so the provider sees at most the product.
+    max_concurrent_jobs: int = 2
     # After this many AI failures in a row (provider down or overloaded), the rest of the job
     # uses rule scoring straight away. Those lines are flagged for manual review as usual.
     ai_failure_limit: int = 3

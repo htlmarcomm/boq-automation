@@ -416,7 +416,7 @@ def project(sample_boq, sample_master):
     descs = owner.get(f"/api/jobs/{j['id']}/descriptions").json()
     d = next(x for x in descs if x["mappings"])
     e = owner.post(f"/api/jobs/{j['id']}/export").json()
-    return {"boq": b["id"], "job": j["id"], "desc": d["id"], "mapping": d["mappings"][0]["id"], "export": e["id"],
+    return {"boq": b["id"], "project": b["project_id"], "job": j["id"], "desc": d["id"], "mapping": d["mappings"][0]["id"], "export": e["id"],
             "master": m["id"]}
 
 
@@ -451,7 +451,7 @@ def test_other_users_cannot_reach_project_by_changing_ids(project, who, role):
         ("post", f"/api/descriptions/{p['desc']}/flag", {"flagged": True, "note": ""}),
         ("post", f"/api/descriptions/{p['desc']}/regenerate", None),
         ("get", f"/api/exports/{p['export']}/download/boq", None),
-        ("get", f"/api/projects/{p['boq']}/members", None),
+        ("get", f"/api/projects/{p['project']}/members", None),
     ]
     if role == "boq_manager":
         attempts += [("post", f"/api/mappings/{p['mapping']}/approve", None),
@@ -477,12 +477,12 @@ def test_admin_sees_all_and_assignment_grants_access(project):
     helper = signed_in(new_client(), "helper", "boq_user")
     assert helper.get(f"/api/jobs/{project['job']}").status_code == 404
     hid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "helper")
-    assert admin.post(f"/api/projects/{project['boq']}/members", json={"user_id": hid}).status_code == 201
+    assert admin.post(f"/api/projects/{project['project']}/members", json={"user_id": hid}).status_code == 201
     assert helper.get(f"/api/jobs/{project['job']}").status_code == 200
-    assert any(m["user_id"] == hid for m in helper.get(f"/api/projects/{project['boq']}/members").json()["members"])
+    assert any(m["user_id"] == hid for m in helper.get(f"/api/projects/{project['project']}/members").json()["members"])
     # BOQ Users cannot assign others.
-    assert helper.post(f"/api/projects/{project['boq']}/members", json={"user_id": hid}).status_code == 403
-    assert admin.delete(f"/api/projects/{project['boq']}/members/{hid}").status_code == 200
+    assert helper.post(f"/api/projects/{project['project']}/members", json={"user_id": hid}).status_code == 403
+    assert admin.delete(f"/api/projects/{project['project']}/members/{hid}").status_code == 200
     assert helper.get(f"/api/jobs/{project['job']}").status_code == 404
 
 
@@ -490,7 +490,7 @@ def test_manager_approves_on_assigned_project(project):
     admin = signed_in(new_client(), "iso-admin", "admin")
     mgr = signed_in(new_client(), "assigned-mgr", "boq_manager")
     mid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "assigned-mgr")
-    admin.post(f"/api/projects/{project['boq']}/members", json={"user_id": mid})
+    admin.post(f"/api/projects/{project['project']}/members", json={"user_id": mid})
     r = mgr.post(f"/api/mappings/{project['mapping']}/approve")
     assert r.status_code == 200 and r.json()["status"] == "approved"
     audit = mgr.get(f"/api/jobs/{project['job']}/audit").json()

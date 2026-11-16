@@ -11,12 +11,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.auth import user_out
-from app.api.deps import boq_for, current_user, require
+from app.api.deps import current_user, require
 from app.core.config import get_settings
 from app.core.permissions import PERMISSIONS, ROLES, has_permission, role_permissions
 from app.core.security import hash_password, password_problem
 from app.database.session import get_db
-from app.models.tables import ProjectMember, User, now
+from app.models.tables import User, now
 from app.services import auth as sessions
 
 router = APIRouter(prefix="/api", tags=["users"])
@@ -42,10 +42,6 @@ class UserUpdate(BaseModel):
 
 class PasswordReset(BaseModel):
     password: str = Field(min_length=1, max_length=256)
-
-
-class MemberIn(BaseModel):
-    user_id: int
 
 
 def _email(value: str, db: Session, except_id: int | None = None) -> str:
@@ -167,48 +163,10 @@ def revoke_sessions(uid: int, db: Session = Depends(get_db), _: User = Depends(r
     return {"sessions_ended": count}
 
 
-# ---- project assignments ----
+# ---- people that can be assigned to projects (app/api/projects.py) ----
 @router.get("/users/directory")
 def directory(db: Session = Depends(get_db), _: User = Depends(require("projects:assign"))):
     """Who can be assigned to a project: active accounts, name and role only."""
     rows = db.scalars(select(User).where(User.status == "active", User.password_hash.is_not(None))
                       .order_by(User.full_name, User.name)).all()
     return [{"id": u.id, "full_name": u.full_name or u.name, "username": u.name, "role": u.role} for u in rows]
-
-
-@router.get("/projects/{uid}/members")
-def members(uid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    boq = boq_for(db, user, uid)
-    owner = db.get(User, boq.uploaded_by) if boq.uploaded_by else None
-    rows = db.execute(select(ProjectMember, User).join(User, User.id == ProjectMember.user_id)
-                      .where(ProjectMember.boq_upload_id == boq.id).order_by(User.full_name)).all()
-    return {"owner": None if owner is None else {"id": owner.id, "full_name": owner.full_name or owner.name},
-            "members": [{"user_id": u.id, "full_name": u.full_name or u.name, "username": u.name, "role": u.role,
-                         "added_at": m.created_at} for m, u in rows]}
-
-
-@router.post("/projects/{uid}/members", status_code=201)
-def add_member(uid: int, body: MemberIn, db: Session = Depends(get_db), user: User = Depends(require("projects:assign"))):
-    boq = boq_for(db, user, uid)
-    target = db.get(User, body.user_id)
-    if target is None or not target.is_active:
-        raise HTTPException(404, "User not found")
-    exists = db.scalar(select(ProjectMember).where(ProjectMember.boq_upload_id == boq.id,
-                                                   ProjectMember.user_id == target.id))
-    if exists is None and target.id != boq.uploaded_by:
-        db.add(ProjectMember(boq_upload_id=boq.id, user_id=target.id, added_by=user.id))
-        db.commit()
-    return {"ok": True}
-
-
-@router.delete("/projects/{uid}/members/{member_id}")
-def remove_member(uid: int, member_id: int, db: Session = Depends(get_db),
-                  user: User = Depends(require("projects:assign"))):
-    boq = boq_for(db, user, uid)
-    row = db.scalar(select(ProjectMember).where(ProjectMember.boq_upload_id == boq.id,
-                                                ProjectMember.user_id == member_id))
-    if row is None:
-        raise HTTPException(404, "This person is not assigned to the project")
-    db.delete(row)
-    db.commit()
-    return {"ok": True}

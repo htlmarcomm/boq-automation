@@ -1,4 +1,4 @@
-import { BookOpenCheck, Check, LayoutGrid, LogOut, Menu, Settings, UserCog, Users, X } from "lucide-react";
+import { BookOpenCheck, LayoutGrid, LogOut, Menu, Settings, UserCog, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -9,20 +9,11 @@ function initials(name) {
 }
 
 export default function AppLayout() {
-  const { progress, refreshProgress } = useWork();
+  const { refreshProgress } = useWork();
   const { user, can, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const location = useLocation();
   useEffect(() => { refreshProgress(); setOpen(false); }, [location.pathname]); // eslint-disable-line
-
-  const p = progress;
-  const steps = [
-    { to: "/upload", label: "Upload files", done: p.boqReady && p.masterReady, hint: "BOQ and Item Master" },
-    { to: "/mapping", label: "Run mapping", done: p.runStatus === "completed", hint: "Choose scope and match" },
-    { to: "/review", label: can("mapping:approve") ? "Review & approve" : "Review & edit", done: p.hasApprovals, hint: "Check each component" },
-    { to: "/exports", label: "Export BOQ", done: p.exported, hint: "Download the workbook" },
-  ];
-  const current = steps.findIndex((s) => !s.done);
 
   const nav = (
     <nav className="flex h-full flex-col">
@@ -34,36 +25,15 @@ export default function AppLayout() {
         </div>
       </div>
 
-      <div className="eyebrow px-5 pb-2">Workflow</div>
-      <ol className="space-y-0.5 px-3">
-        {steps.map((s, i) => (
-          <li key={s.to}>
-            <NavLink to={s.to} className={({ isActive }) => `group flex items-center gap-3 rounded-lg px-2.5 py-2 transition
-              ${isActive ? "bg-white shadow-card ring-1 ring-slate-200/70" : "hover:bg-white/70"}`}>
-              {({ isActive }) => (<>
-                <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-semibold transition
-                  ${s.done ? "bg-emerald-500 text-white" : i === current ? "bg-brand-600 text-white" : "bg-slate-200 text-slate-500"}`}>
-                  {s.done ? <Check size={13} strokeWidth={3} /> : i + 1}
-                </span>
-                <span className="min-w-0">
-                  <span className={`block text-[13.5px] ${isActive ? "font-semibold text-slate-900" : "font-medium text-slate-700"}`}>{s.label}</span>
-                  <span className="block truncate text-xs text-slate-400">{i === current && !isActive ? "Next step" : s.hint}</span>
-                </span>
-              </>)}
-            </NavLink>
-          </li>
-        ))}
-      </ol>
-
-      <div className="eyebrow px-5 pb-2 pt-7">Workspace</div>
+      <div className="eyebrow px-5 pb-2">Workspace</div>
       <div className="space-y-0.5 px-3">
-        {[{ to: "/", label: "Overview", icon: LayoutGrid },
+        {[{ to: "/", label: "BOQ projects", icon: LayoutGrid, active: (path) => path === "/" || path.startsWith("/projects") },
           { to: "/knowledge", label: "Knowledge base", icon: BookOpenCheck, perm: "knowledge:view" },
           { to: "/users", label: "Users", icon: Users, perm: "users:manage" },
           { to: "/settings", label: "Settings", icon: Settings, perm: "settings:manage" },
-        ].filter((l) => !l.perm || can(l.perm)).map(({ to, label, icon: Icon }) => (
+        ].filter((l) => !l.perm || can(l.perm)).map(({ to, label, icon: Icon, active }) => (
           <NavLink key={to} to={to} end={to === "/"} className={({ isActive }) => `flex items-center gap-3 rounded-lg px-2.5 py-2 text-[13.5px] transition
-            ${isActive ? "bg-white font-semibold text-slate-900 shadow-card ring-1 ring-slate-200/70" : "font-medium text-slate-600 hover:bg-white/70"}`}>
+            ${(active ? active(location.pathname) : isActive) ? "bg-white font-semibold text-slate-900 shadow-card ring-1 ring-slate-200/70" : "font-medium text-slate-600 hover:bg-white/70"}`}>
             <Icon size={16} className="text-slate-400" /> {label}
           </NavLink>
         ))}

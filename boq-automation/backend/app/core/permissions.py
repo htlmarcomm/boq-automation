@@ -18,6 +18,7 @@ PERMISSIONS: dict[str, str] = {
     "settings:manage": "View and manage system settings",
     "projects:view_all": "Open every BOQ project, not only own or assigned ones",
     "projects:assign": "Assign people to BOQ projects they can open",
+    "projects:manage": "Rename and archive BOQ projects they can open (creators can always do this)",
     "boq:upload": "Upload BOQ workbooks and confirm their columns",
     "mapping:run": "Run component mapping on a BOQ",
     "mapping:edit": "Review and edit component mappings (add, replace, remove, flag)",
@@ -32,7 +33,7 @@ PERMISSIONS: dict[str, str] = {
 ROLES: dict[str, dict] = {
     "admin": {"label": "Admin", "permissions": sorted(PERMISSIONS)},
     "boq_manager": {"label": "BOQ Manager", "permissions": [
-        "projects:assign", "boq:upload", "mapping:run", "mapping:edit", "mapping:approve", "export:run",
+        "projects:assign", "projects:manage", "boq:upload", "mapping:run", "mapping:edit", "mapping:approve", "export:run",
         "item_master:view", "knowledge:view",
     ]},
     "boq_user": {"label": "BOQ User", "permissions": [

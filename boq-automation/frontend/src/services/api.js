@@ -94,7 +94,7 @@ export const api = {
   dashboard: () => get("/dashboard"),
   progress: (boq, master, job) => get("/progress", { boq: boq ?? undefined, master: master ?? undefined, job: job ?? undefined }),
 
-  boqUploads: () => get("/uploads/boq"),
+  boqUploads: (projectId) => get("/uploads/boq", { project_id: projectId ?? undefined }),
   uploadBoq: (f, p) => upload("/uploads/boq", f, p),
   boqPreview: (id, sheet) => get(`/uploads/boq/${id}/preview`, { sheet }),
 
@@ -110,7 +110,7 @@ export const api = {
   itemDetail: (id, itemNo) =>
     get(`/item-master/${id}/items/${encodeURIComponent(itemNo)}`),
 
-  jobs: () => get("/jobs"),
+  jobs: (projectId) => get("/jobs", { project_id: projectId ?? undefined }),
   job: (id) => get(`/jobs/${id}`),
   createJob: (body) => post("/jobs", body),
   descriptions: (id) => get(`/jobs/${id}/descriptions`),
@@ -127,6 +127,30 @@ export const api = {
     http.patch(`/descriptions/${descId}/requirements`, { specification, engineer_note }).then((r) => r.data),
 
   reclassify: (id, cost_sheet_type, note = "") => post(`/mappings/${id}/cost-sheet-type`, { cost_sheet_type, note }),
+  editLine: (descId, body) => patch(`/descriptions/${descId}`, body),
+  rerun: (jobId, description_ids) => post(`/jobs/${jobId}/rerun`, { description_ids }),
+
+  projects: (params) => get("/projects", params),
+  project: (id) => get(`/projects/${id}`),
+  createProject: ({ name, client_name, file }, onProgress = () => {}) => {
+    const form = new FormData();
+    form.append("name", name ?? "");
+    form.append("client_name", client_name ?? "");
+    if (file) form.append("file", file);
+    return http.post("/projects", form, {
+      onUploadProgress: (ev) => onProgress(Math.round((ev.loaded / (ev.total ?? ev.loaded)) * 100)),
+    }).then((r) => r.data);
+  },
+  editProject: (id, body) => patch(`/projects/${id}`, body),
+  archiveProject: (id) => post(`/projects/${id}/archive`),
+  restoreProject: (id) => post(`/projects/${id}/restore`),
+  pauseProject: (id) => post(`/projects/${id}/pause`),
+  resumeProject: (id) => post(`/projects/${id}/resume`),
+  versions: (id) => get(`/projects/${id}/versions`),
+  uploadRevision: (id, f, p) => upload(`/projects/${id}/versions`, f, p),
+  downloadVersion: (id, version, filename) => download(`/projects/${id}/versions/${version}/file`, filename),
+  compareVersions: (id, from_version, to_version) => get(`/projects/${id}/compare`, { from_version, to_version }),
+  projectHistory: (id) => get(`/projects/${id}/history`),
 
 
   historical: (q = "", status = "") => get("/historical", { q, status }),
@@ -149,7 +173,7 @@ export const api = {
   knowledgeSearch: (q) => get("/knowledge/search", { q }),
 
   exportJob: (id) => post(`/jobs/${id}/export`),
-  exports: () => get("/exports"),
+  exports: (projectId) => get("/exports", { project_id: projectId ?? undefined }),
   download: (id, kind) => download(`/exports/${id}/download/${kind}`, `export-${id}-${kind}.xlsx`),
 
   roles: () => get("/roles"),
@@ -159,7 +183,7 @@ export const api = {
   resetPassword: (id, password) => post(`/users/${id}/reset-password`, { password }),
   revokeSessions: (id) => post(`/users/${id}/revoke-sessions`),
   directory: () => get("/users/directory"),
-  projectMembers: (boqId) => get(`/projects/${boqId}/members`),
-  addProjectMember: (boqId, user_id) => post(`/projects/${boqId}/members`, { user_id }),
-  removeProjectMember: (boqId, userId) => del(`/projects/${boqId}/members/${userId}`),
+  projectMembers: (projectId) => get(`/projects/${projectId}/members`),
+  addProjectMember: (projectId, user_id) => post(`/projects/${projectId}/members`, { user_id }),
+  removeProjectMember: (projectId, userId) => del(`/projects/${projectId}/members/${userId}`),
 };

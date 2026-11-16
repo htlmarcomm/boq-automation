@@ -8,6 +8,7 @@ import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
 import { useAuth } from "../context/AuthContext";
+import { useProject, useProjectPath } from "../context/ProjectContext";
 import {
   ClassSource, Confidence, COST_SHEET_TIP, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, Menu, Modal, PageHeader,
   Progress, Segmented, Spinner, Status,
@@ -313,7 +314,7 @@ function EditSpecs({ d, onSave, onClose }) {
 
 /* ---------- one BOQ line ---------- */
 
-function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit, onReclass }) {
+function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit, onReclass, onEditLine }) {
   const { confirm } = useFeedback();
   const canApprove = useAuth().can("mapping:approve");
   const ms = live(d);
@@ -439,6 +440,7 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
               <Menu label="Line actions" items={[
                 { label: "Line details", icon: <Eye size={15} />, onClick: onLine },
                 { label: "Correct the specification", icon: <Pencil size={15} />, onClick: onEdit },
+                { label: "Edit line text, unit or quantity", icon: <Pencil size={15} />, onClick: onEditLine },
                 { label: "Regenerate suggestions", icon: <RefreshCw size={15} />, onClick: () => act(() => api.regenerate(d.id), "Suggestions regenerated") },
                 { label: d.flagged ? "Clear review flag" : "Flag for manual review", icon: <Flag size={15} />,
                   onClick: () => act(() => api.flag(d.id, !d.flagged, d.flagged ? "" : "Needs manual review"), d.flagged ? "Flag cleared" : "Line flagged for review") },
@@ -451,12 +453,77 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
   );
 }
 
+function EditLine({ d, onSave, onClose }) {
+  const [text, setText] = useState(d.description);
+  const [uom, setUom] = useState(d.uom);
+  const [qty, setQty] = useState(String(d.quantity ?? ""));
+  const original = d.edits?.original ?? {};
+  const body = () => ({ description: text.trim(), uom: uom.trim(), quantity: qty === "" ? null : Number(qty) });
+  const valid = text.trim() && (qty === "" || Number(qty) >= 0);
+  return (
+    <Modal title="Edit BOQ line" subtitle={`Row ${d.row_number}${d.unique_no ? ` · ${d.unique_no}` : ""}`} onClose={onClose}
+      footer={<>
+        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+        <button className="btn btn-secondary" disabled={!valid} onClick={() => onSave(body(), false)}>Save</button>
+        <button className="btn btn-primary" disabled={!valid} onClick={() => onSave(body(), true)}>Save and match again</button>
+      </>}>
+      <div className="space-y-4">
+        <div><label className="label" htmlFor="el-d">Description</label>
+          <textarea id="el-d" rows={3} className="input" value={text} onChange={(e) => setText(e.target.value)} /></div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div><label className="label" htmlFor="el-u">Unit</label><input id="el-u" className="input" value={uom} onChange={(e) => setUom(e.target.value)} /></div>
+          <div><label className="label" htmlFor="el-q">Quantity</label><input id="el-q" type="number" min={0} step="any" className="input" value={qty} onChange={(e) => setQty(e.target.value)} /></div>
+        </div>
+        {Object.keys(original).length > 0 && (
+          <p className="text-xs text-slate-500">As in the workbook: {Object.entries(original).map(([k, v]) => `${k} “${v}”`).join(", ")}</p>
+        )}
+        <p className="text-xs text-slate-500">This changes how the line is matched and reviewed. The workbook itself is not changed; upload a revised BOQ to change it.</p>
+      </div>
+    </Modal>
+  );
+}
+
+function RerunLines({ lines, onRun, onClose }) {
+  const needs = (d) => ["review", "unmatched", "scope_review"].includes(lineStatus(d));
+  const [picked, setPicked] = useState(() => new Set(lines.filter(needs).map((d) => d.id)));
+  const toggle = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  return (
+    <Modal title="Match lines again" subtitle="Approved and manually added components on these lines are kept." size="lg" onClose={onClose}
+      footer={<>
+        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={!picked.size} onClick={() => onRun([...picked])}>Match {picked.size} line{picked.size === 1 ? "" : "s"} again</button>
+      </>}>
+      <div className="mb-3 flex gap-2 text-sm">
+        <button className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set(lines.filter(needs).map((d) => d.id)))}>Lines needing review</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set(lines.map((d) => d.id)))}>All</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>None</button>
+      </div>
+      <ul className="max-h-[50vh] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+        {lines.map((d) => (
+          <li key={d.id}>
+            <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-slate-50">
+              <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-brand-600" checked={picked.has(d.id)} onChange={() => toggle(d.id)} />
+              <span className="min-w-0 flex-1 truncate text-slate-800" title={d.description}>{d.description}</span>
+              <Status status={lineStatus(d)} />
+            </label>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
 /* ---------- page ---------- */
 
 export default function ReviewPage() {
   const { jobId, setJobId, refreshProgress } = useWork();
   const { notify } = useFeedback();
   const navigate = useNavigate();
+  const ctx = useProject();
+  const projectId = ctx?.project?.id;
+  const to = useProjectPath();
+  const [lineEdit, setLineEdit] = useState(null);
+  const [rerunning, setRerunning] = useState(false);
   const [params, setParams] = useSearchParams();
   const [jobs, setJobs] = useState([]);
   const [descs, setDescs] = useState(null);
@@ -472,7 +539,7 @@ export default function ReviewPage() {
   const [reclassing, setReclassing] = useState(null);
   const scrolled = useRef(false);
 
-  useEffect(() => { api.jobs().then(setJobs).catch((e) => setError(errorText(e))); }, []);
+  useEffect(() => { api.jobs(projectId).then(setJobs).catch((e) => setError(errorText(e))); }, [projectId, jobId]);
   const job = jobs.find((j) => j.id === jobId) ?? null;
   const threshold = job?.config.confidence_threshold ?? 75;
 
@@ -492,10 +559,11 @@ export default function ReviewPage() {
 
   const act = (fn, done) => {
     setError(null);
-    fn().then(() => { notify(done); load(); refreshProgress(); }).catch((e) => notify(errorText(e), "error"));
+    fn().then(() => { notify(done); load(); refreshProgress(); ctx?.refresh(); }).catch((e) => notify(errorText(e), "error"));
   };
 
   const scoped = useMemo(() => (descs ?? []).filter(inScope), [descs]);
+  const scopedCount = scoped.length;
   const all = scoped.flatMap(live);
   const approved = all.filter((m) => m.status === "approved").length;
   const byView = {
@@ -518,12 +586,13 @@ export default function ReviewPage() {
             <option value="" disabled>Select a run</option>
             {jobs.map((j) => <option key={j.id} value={j.id}>Run #{j.id}{j.status !== "completed" ? ` (${j.status})` : ""}</option>)}
           </select>
-          <button className="btn btn-primary" disabled={!approved} onClick={() => navigate("/exports")}>Export BOQ <ArrowRight size={15} /></button>
+          {job?.status === "completed" && scopedCount > 0 && <button className="btn btn-secondary" onClick={() => setRerunning(true)}><RefreshCw size={15} /> Re-run lines</button>}
+          <button className="btn btn-primary" disabled={!approved} onClick={() => navigate(to("/exports"))}>Export BOQ <ArrowRight size={15} /></button>
         </>} />
       <ErrorNote text={error} />
 
       {!jobId ? <Empty icon={<ClipboardCheck size={20} />} title="No run selected" text="Start a mapping run first, then review its suggestions here."
-        action={<Link className="btn btn-primary" to="/mapping">Go to mapping</Link>} />
+        action={<Link className="btn btn-primary" to={to("/mapping")}>Go to mapping</Link>} />
         : !descs ? <Spinner /> : scoped.length === 0 ? (
           <Empty icon={<ClipboardCheck size={20} />} title="Nothing to review in this run" text="Every line was outside the selected scope or already mapped." />
         ) : (
@@ -563,13 +632,14 @@ export default function ReviewPage() {
                 {visible.map((d) => (
                   <LineSection key={d.id} d={d} open={open.has(d.id)} onToggle={() => toggle(d.id)} act={act}
                     onDetails={(m) => setDetails({ d, m })} onLine={() => setLineInfo(d)}
-                    onPick={(replacing) => setPicker({ d, replacing })} onEdit={() => setEditing(d)} onReclass={setReclassing} />
+                    onPick={(replacing) => setPicker({ d, replacing })} onEdit={() => setEditing(d)} onReclass={setReclassing}
+                    onEditLine={() => setLineEdit(d)} />
                 ))}
               </div>
             )}
             {descs.some(missingUnitQty) && (
               <p className="mt-4 text-xs text-slate-500">{descs.filter(missingUnitQty).length} BOQ item{descs.filter(missingUnitQty).length > 1 ? "s were" : " was"} skipped
-                because the unit or quantity is missing; they get no components. <Link className="underline" to="/mapping">See them on the mapping page</Link>.</p>
+                because the unit or quantity is missing; they get no components. <Link className="underline" to={to("/mapping")}>See them on the mapping page</Link>.</p>
             )}
             {descs.length - scoped.length - descs.filter(missingUnitQty).length > 0 && (
               <p className="mt-1 text-xs text-slate-400">{descs.length - scoped.length - descs.filter(missingUnitQty).length} other line(s) outside this run's scope or already mapped are left unchanged.</p>
@@ -593,6 +663,20 @@ export default function ReviewPage() {
       )}
       {reclassing && job && <Reclassify m={reclassing} types={job.config.cost_sheet_types} onClose={() => setReclassing(null)}
         onSave={(t, note) => { const m = reclassing; setReclassing(null); act(() => api.reclassify(m.id, t, note), `${m.item_brief}: ${t}, approved`); }} />}
+      {lineEdit && <EditLine d={lineEdit} onClose={() => setLineEdit(null)} onSave={(body, again) => {
+        const d = lineEdit; setLineEdit(null);
+        act(async () => { await api.editLine(d.id, body); if (again) await api.regenerate(d.id); },
+          again ? "Line updated and matched again" : "Line updated");
+      }} />}
+      {rerunning && job && <RerunLines lines={scoped} onClose={() => setRerunning(false)} onRun={async (ids) => {
+        setRerunning(false);
+        try {
+          await api.rerun(job.id, ids);
+          notify(`Matching ${ids.length} line${ids.length > 1 ? "s" : ""} again. Approved and manual components are kept.`);
+          ctx?.refresh();
+          navigate(to("/mapping"));
+        } catch (e) { notify(errorText(e), "error"); }
+      }} />}
       {editing && <EditSpecs d={editing} onClose={() => setEditing(null)} onSave={(s, n) => {
         const d = editing; setEditing(null);
         act(async () => { await api.editRequirements(d.id, s, n); await api.regenerate(d.id); }, "Specification saved and suggestions regenerated");

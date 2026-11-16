@@ -2,12 +2,15 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from app.api.deps import (
-    boq_for, can, can_open_boq, current_user, description_for, export_for, job_for, mapping_for, require, visible_boq_ids,
+    boq_for, can, can_open_boq, can_open_project, current_user, description_for, export_for, job_for, mapping_for,
+    project_for, require, visible_project_ids,
 )
+from app.api.files import read_excel, store_boq
 from app.core.config import get_settings
 from app.core.cost_sheets import REGISTRY
 from app.database.session import get_db
@@ -16,7 +19,7 @@ from app.models.tables import (
     ItemMasterUpload, KnowledgeComponent, KnowledgeParent, MappingApproval, ProcessingHistory, User,
 )
 from app.schemas import api as s
-from app.services import jobs
+from app.services import jobs, projects
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
 from app.services.boq_parser.parser import parse_boq, parse_generic
 from app.services.excel_processor.workbook import WorkbookError, inspect_boq, open_values, preview_sheet
@@ -32,10 +35,29 @@ def _audit(db, desc: BOQDescription, action: str, user: User, mapping=None, prev
                            detail=detail, user_id=user.id))
 
 
-def _scoped(stmt, user: User, boq_column):
+def _scoped(stmt, user: User, project_column):
     """Limit a query to the projects this user may open."""
-    ids = visible_boq_ids(user)
-    return stmt if ids is None else stmt.where(boq_column.in_(ids))
+    ids = visible_project_ids(user)
+    return stmt if ids is None else stmt.where(project_column.in_(ids))
+
+
+def _lock(db, job_id: int):
+    """Refuse changes to a paused or archived project. Returns the project."""
+    job = db.get(ProcessingHistory, job_id)
+    p = projects.project_of_job(db, job) if job else None
+    if p is not None:
+        try:
+            projects.ensure_editable(p)
+        except projects.ProjectLocked as e:
+            raise HTTPException(409, str(e))
+    return p
+
+
+def _save(db, job_id: int, user: User) -> None:
+    """Commit a change and bring the project's status and progress up to date with it."""
+    job = db.get(ProcessingHistory, job_id)
+    projects.sync(db, projects.project_of_job(db, job) if job else None, user.id)
+    db.commit()
 
 
 def _require_eligible(desc: BOQDescription) -> None:
@@ -56,17 +78,7 @@ def _settle(desc: BOQDescription) -> None:
         desc.status = "unmatched"
 
 
-async def _read_excel(file: UploadFile, allowed: tuple[str, ...]) -> tuple[bytes, str]:
-    name = Path(file.filename or "").name
-    if not name.lower().endswith(allowed):
-        raise HTTPException(400, f"Expected {' or '.join(allowed)}, got '{name}'")
-    limit = get_settings().max_upload_mb * 1024 * 1024
-    content = await file.read(limit + 1)
-    if len(content) > limit:
-        raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB")
-    if not content.startswith(b"PK"):
-        raise HTTPException(400, "File is not a valid Excel workbook")
-    return content, name
+_read_excel = read_excel
 
 
 # ---- configuration ----
@@ -88,23 +100,22 @@ def options():
 # ---- uploads ----
 @router.post("/uploads/boq", response_model=s.BOQUploadOut)
 async def upload_boq(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require("boq:upload"))):
+    """Upload a BOQ: every upload becomes a project of its own (version 1). To add a version to
+    an existing project use POST /api/projects/{id}/versions."""
     content, name = await _read_excel(file, (".xlsx", ".xlsm"))
-    path = jobs.store_upload(content, "boq", name)
-    try:
-        info = inspect_boq(path)
-    except WorkbookError as e:
-        jobs.delete_upload_folder(path)
-        raise HTTPException(422, str(e))
-    row = BOQUpload(filename=name, stored_path=str(path), size_bytes=len(content), selected_sheet=info["selected_sheet"],
-                    sheets=info["sheets"], has_macros=info["has_macros"], uploaded_by=user.id)
-    db.add(row)
+    row = store_boq(db, content, name, user.id)
+    p = projects.create(db, projects.default_name(name), "", user.id)
+    projects.attach_upload(db, p, row, user.id)
     db.commit()
     return row
 
 
 @router.get("/uploads/boq", response_model=list[s.BOQUploadOut])
-def list_boq(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    return db.scalars(_scoped(select(BOQUpload), user, BOQUpload.id).order_by(BOQUpload.id.desc()).limit(50)).all()
+def list_boq(project_id: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    stmt = _scoped(select(BOQUpload), user, BOQUpload.project_id)
+    if project_id is not None:
+        stmt = stmt.where(BOQUpload.project_id == project_id)
+    return db.scalars(stmt.order_by(BOQUpload.id.desc()).limit(50)).all()
 
 
 class LayoutIn(BaseModel):
@@ -139,6 +150,12 @@ def detect_boq_layout(uid: int, sheet: str, header_row: int | None = None, db: S
 def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db), user: User = Depends(require("boq:upload"))):
     """Confirm which worksheet, header row and columns hold the BOQ. Nothing in the file changes."""
     row = boq_for(db, user, uid)
+    project = db.get(projects.BOQProject, row.project_id) if row.project_id else None
+    if project is not None:
+        try:
+            projects.ensure_editable(project)
+        except projects.ProjectLocked as e:
+            raise HTTPException(409, str(e))
     wb = open_values(row.stored_path)
     try:
         if body.sheet not in wb.sheetnames:
@@ -176,6 +193,8 @@ def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db), use
             x["header_row"] = layout["header_row"]
     row.sheets = sheets
     row.selected_sheet = body.sheet
+    if project is not None:
+        projects.sync(db, project, user.id)
     db.commit()
     return {"upload": s.BOQUploadOut.model_validate(row).model_dump(mode="json"), "summary": _layout_summary(parsed)}
 
@@ -244,6 +263,14 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = De
     if bad:
         raise HTTPException(400, f"Cost Sheet Type not enabled: {', '.join(bad)}")
     boq = boq_for(db, user, body.boq_upload_id)
+    project = db.get(projects.BOQProject, boq.project_id)
+    try:
+        projects.ensure_editable(project)
+    except projects.ProjectLocked as e:
+        raise HTTPException(409, str(e))
+    if project.current_upload_id != boq.id:
+        raise HTTPException(409, f"This is not the project's current BOQ version. Open version "
+                                 f"{db.get(BOQUpload, project.current_upload_id).version} instead.")
     im = db.get(ItemMasterUpload, body.item_master_upload_id)
     if im is None:
         raise HTTPException(404, "Upload not found")
@@ -257,18 +284,31 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = De
         if layout.get("needs_mapping"):
             raise HTTPException(409, "Confirm the BOQ columns on the Upload page first. "
                                      "A description column is mandatory for AI matching.")
-    job = ProcessingHistory(boq_upload_id=boq.id, item_master_upload_id=im.id, sheet=body.sheet or boq.selected_sheet,
-                            config=body.model_dump(exclude={"boq_upload_id", "item_master_upload_id", "sheet"}),
-                            mode=cfg.resolved_ai_mode, created_by=user.id)
-    db.add(job)
-    db.commit()
-    jobs.executor.submit(jobs.run_job, job.id)
+    config = body.model_dump(exclude={"boq_upload_id", "item_master_upload_id", "sheet", "carry_over"})
+    carried = None
+    if body.carry_over and boq.previous_upload_id:
+        # A revision continues the latest run of an earlier version with the same scope, so
+        # unchanged lines keep their components and review decisions and are not matched again.
+        earlier = db.scalars(select(ProcessingHistory).where(
+            ProcessingHistory.project_id == project.id, ProcessingHistory.boq_upload_id != boq.id,
+            ProcessingHistory.status.in_(("completed", "paused"))).order_by(ProcessingHistory.id.desc())).all()
+        carried = next((j.id for j in earlier
+                        if sorted(j.config.get("cost_sheet_types", [])) == sorted(config["cost_sheet_types"])), None)
+    try:
+        job = jobs.create_run(db, project, boq, im.id, config, body.sheet or boq.selected_sheet, user.id, carried)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Mapping is already running for this project. Wait for it to finish, or pause it.")
+    jobs.submit(job.id)
     return job
 
 
 @router.get("/jobs", response_model=list[s.JobOut])
-def list_jobs(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    stmt = _scoped(select(ProcessingHistory), user, ProcessingHistory.boq_upload_id)
+def list_jobs(project_id: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    stmt = _scoped(select(ProcessingHistory), user, ProcessingHistory.project_id)
+    if project_id is not None:
+        stmt = stmt.where(ProcessingHistory.project_id == project_id)
     return db.scalars(stmt.order_by(ProcessingHistory.id.desc()).limit(100)).all()
 
 
@@ -298,32 +338,35 @@ def audit(jid: int, db: Session = Depends(get_db), user: User = Depends(current_
 @router.post("/mappings/{mid}/approve", response_model=s.MappingOut)
 def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
     m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
     m.status = "approved"
     _audit(db, m.description, "approve", user, m)
     knowledge.sync_feedback(db, m.description)
-    db.commit()
+    _save(db, m.description.job_id, user)
     return m
 
 
 @router.post("/mappings/{mid}/incorrect", response_model=s.MappingOut)
 def incorrect(mid: int, body: s.MarkIncorrect, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
     m.status = "incorrect"
     _audit(db, m.description, "mark_incorrect", user, m, note=body.note)
     knowledge.sync_feedback(db, m.description)
-    db.commit()
+    _save(db, m.description.job_id, user)
     return m
 
 
 @router.delete("/mappings/{mid}")
 def remove(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
     desc = m.description
     _audit(db, desc, "remove", user, m, item_brief=m.item_brief)
     desc.mappings.remove(m)
     _settle(desc)
     knowledge.sync_feedback(db, desc)
-    db.commit()
+    _save(db, desc.job_id, user)
     return {"ok": True}
 
 
@@ -341,6 +384,7 @@ def _master(db_job: ProcessingHistory, item_no: str):
 @router.post("/mappings/{mid}/replace", response_model=s.MappingOut)
 def replace(mid: int, body: s.ReplaceMapping, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
     desc = m.description
     job = db.get(ProcessingHistory, desc.job_id)
     c = _master(job, body.item_no)
@@ -355,13 +399,14 @@ def replace(mid: int, body: s.ReplaceMapping, db: Session = Depends(get_db), use
     m.scope_label = m.scope_label or fresh.scope_label
     _audit(db, desc, "replace", user, m, previous=previous, note=body.note)
     knowledge.sync_feedback(db, desc)
-    db.commit()
+    _save(db, desc.job_id, user)
     return m
 
 
 @router.post("/descriptions/{did}/mappings", response_model=s.MappingOut)
 def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
     _require_eligible(desc)
     job = db.get(ProcessingHistory, desc.job_id)
     c = _master(job, body.item_no)
@@ -374,7 +419,7 @@ def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), use
     db.flush()
     _audit(db, desc, "add", user, m)
     knowledge.sync_feedback(db, desc)
-    db.commit()
+    _save(db, desc.job_id, user)
     return m
 
 
@@ -382,12 +427,13 @@ def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), use
 def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
     """Approves 'pending' only: 'review' items must each be looked at individually."""
     desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
     for m in desc.mappings:
         if m.status == "pending":
             m.status = "approved"
             _audit(db, desc, "approve", user, m, bulk=True)
     knowledge.sync_feedback(db, desc)
-    db.commit()
+    _save(db, desc.job_id, user)
     return desc
 
 
@@ -396,6 +442,7 @@ def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user
     """Correct the Cost Sheet Type of one suggestion. The correction is approved, exported, and
     remembered as feedback for future runs; the Item Master's own value is kept alongside."""
     m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
     job = db.get(ProcessingHistory, m.description.job_id)
     if body.cost_sheet_type not in REGISTRY or body.cost_sheet_type not in job.config["cost_sheet_types"]:
         raise HTTPException(400, f"'{body.cost_sheet_type}' is not one of this run's Cost Sheet Types. "
@@ -408,50 +455,118 @@ def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user
     m.status = "approved"
     _audit(db, m.description, "reclassify", user, m, before=previous, after=body.cost_sheet_type, note=body.note)
     knowledge.sync_feedback(db, m.description)
-    db.commit()
+    _save(db, m.description.job_id, user)
     return m
 
 
 @router.post("/descriptions/{did}/regenerate", response_model=s.DescriptionOut)
 def regenerate(did: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
     _require_eligible(desc)
     try:
         jobs.regenerate(db, desc, user.id)
     except ValueError as e:
         raise HTTPException(409, str(e))
-    db.commit()
+    _save(db, desc.job_id, user)
     return desc
 
 
 @router.post("/descriptions/{did}/flag", response_model=s.DescriptionOut)
 def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
     desc.flagged, desc.flag_note = body.flagged, body.note
     _audit(db, desc, "flag" if body.flagged else "unflag", user, note=body.note)
-    db.commit()
+    _save(db, desc.job_id, user)
     return desc
 
 
 @router.patch("/descriptions/{did}/requirements", response_model=s.DescriptionOut)
 def edit_requirements(did: int, body: s.RequirementsEdit, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
     before = dict(desc.requirements)
     desc.requirements = {**before, **body.model_dump()}
     desc.requirements_edited = True
     _audit(db, desc, "edit_requirements", user, before={k: before.get(k) for k in body.model_dump()},
            after=body.model_dump())
-    db.commit()
+    _save(db, desc.job_id, user)
     return desc
+
+
+class LineEdit(BaseModel):
+    description: str | None = Field(None, min_length=1, max_length=4000)
+    uom: str | None = Field(None, max_length=20)
+    quantity: float | None = Field(None, ge=0)
+
+
+@router.patch("/descriptions/{did}", response_model=s.DescriptionOut)
+def edit_line(did: int, body: LineEdit, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    """Correct a BOQ line's text, unit or quantity for matching and review. The values as read
+    from the workbook are kept alongside, and the workbook itself is never changed (upload a
+    revised BOQ for that). Use regenerate or rerun to match the line again with the edit."""
+    desc = description_for(db, user, did)
+    _lock(db, desc.job_id)
+    edits = dict(desc.edits or {})
+    original = dict(edits.get("original", {}))
+    changed = {}
+    for field in ("description", "uom", "quantity"):
+        value = getattr(body, field)
+        if value is None:
+            continue
+        value = value.strip() if isinstance(value, str) else value
+        if value != getattr(desc, field):
+            original.setdefault(field, getattr(desc, field))
+            changed[field] = {"before": getattr(desc, field), "after": value}
+            setattr(desc, field, value)
+    if changed:
+        edits.update(original=original, by=user.id, at=projects.now().isoformat())
+        desc.edits = edits
+        _audit(db, desc, "edit_line", user, changes=changed)
+        _save(db, desc.job_id, user)
+    return desc
+
+
+class RerunIn(BaseModel):
+    description_ids: list[int] = Field(min_length=1, max_length=2000)
+
+
+@router.post("/jobs/{jid}/rerun", response_model=s.JobOut)
+def rerun(jid: int, body: RerunIn, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    """Match selected lines again, in the background. Approved and manually added components on
+    those lines are kept; everything else in the run is left as it is."""
+    job = job_for(db, user, jid)
+    project = _lock(db, job.id)
+    if job.status != "completed":
+        raise HTTPException(409, f"Mapping is {job.status}; wait for it to finish first")
+    if project is not None and project.current_job_id != job.id:
+        raise HTTPException(409, "Only the project's current run can be re-run")
+    ids = set(db.scalars(select(BOQDescription.id).where(BOQDescription.job_id == job.id,
+                                                         BOQDescription.id.in_(body.description_ids))))
+    if not ids:
+        raise HTTPException(404, "None of these lines belong to this run")
+    job.status = "running"
+    job.summary = {**(job.summary or {}), "rerun": {"total": len(ids), "done": 0, "failed": 0}}
+    try:
+        _save(db, job.id, user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Mapping is already running for this project")
+    jobs.executor.submit(jobs.rerun_lines, job.id, sorted(ids), user.id)
+    return job
 
 
 # ---- export ----
 @router.post("/jobs/{jid}/export", response_model=s.ExportOut)
 def export(jid: int, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
     job = job_for(db, user, jid)
+    _lock(db, job.id)
     if job.status != "completed":
         raise HTTPException(409, f"Job is {job.status}")
-    return jobs.run_export(db, job)
+    record = jobs.run_export(db, job)
+    _save(db, job.id, user)
+    return record
 
 
 @router.get("/jobs/{jid}/exports", response_model=list[s.ExportOut])
@@ -461,9 +576,11 @@ def job_exports(jid: int, db: Session = Depends(get_db), user: User = Depends(cu
 
 
 @router.get("/exports", response_model=list[s.ExportOut])
-def all_exports(db: Session = Depends(get_db), user: User = Depends(current_user)):
+def all_exports(project_id: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
     stmt = select(ExportRecord).join(ProcessingHistory, ProcessingHistory.id == ExportRecord.job_id)
-    stmt = _scoped(stmt, user, ProcessingHistory.boq_upload_id)
+    stmt = _scoped(stmt, user, ProcessingHistory.project_id)
+    if project_id is not None:
+        stmt = stmt.where(ProcessingHistory.project_id == project_id)
     return db.scalars(stmt.order_by(ExportRecord.id.desc()).limit(100)).all()
 
 
@@ -506,9 +623,9 @@ def progress(boq: int | None = None, master: int | None = None, job: int | None 
 def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
     """Figures for the projects this user may open (every project for administrators)."""
     threshold = get_settings().default_confidence_threshold
-    ids = visible_boq_ids(user)
+    ids = visible_project_ids(user)
     jobs_q = select(ProcessingHistory.id) if ids is None else \
-        select(ProcessingHistory.id).where(ProcessingHistory.boq_upload_id.in_(ids))
+        select(ProcessingHistory.id).where(ProcessingHistory.project_id.in_(ids))
     m = db.execute(select(
         func.count(ComponentMapping.id),
         func.sum(case((ComponentMapping.status == "approved", 1), else_=0)),
@@ -516,11 +633,11 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user))
         func.sum(case((ComponentMapping.confidence < threshold, 1), else_=0)),
     ).join(BOQDescription, BOQDescription.id == ComponentMapping.description_id)
         .where(BOQDescription.job_id.in_(jobs_q))).one()
-    recent = db.scalars(_scoped(select(ProcessingHistory), user, ProcessingHistory.boq_upload_id)
+    recent = db.scalars(_scoped(select(ProcessingHistory), user, ProcessingHistory.project_id)
                         .options(selectinload(ProcessingHistory.boq)).order_by(ProcessingHistory.id.desc()).limit(8)).all()
     return {
         "knowledge": knowledge.stats(db) if can(user, "knowledge:view") else None,
-        "boq_files": db.scalar(_scoped(select(func.count(BOQUpload.id)), user, BOQUpload.id)) or 0,
+        "boq_files": db.scalar(_scoped(select(func.count(BOQUpload.id)), user, BOQUpload.project_id)) or 0,
         "parent_descriptions": db.scalar(select(func.count(BOQDescription.id)).where(
             BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete")))) or 0,
         "skipped_unit_qty": db.scalar(select(func.count(BOQDescription.id)).where(

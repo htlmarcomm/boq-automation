@@ -50,12 +50,24 @@ Roles (defined in `app/core/permissions.py`, overridable with `ROLE_PERMISSIONS_
 | Role | Can |
 |---|---|
 | Admin | Everything: users and roles, Item Master uploads, knowledge base management, every project, settings |
-| BOQ Manager | Upload BOQs, run mapping, review **and approve**, export, view the knowledge base, assign people to projects they can open |
+| BOQ Manager | Create BOQ projects, run mapping, review **and approve**, export, view the knowledge base, rename/archive and assign people to projects they can open |
 | BOQ User | Upload BOQs, run mapping, review and edit (not approve), export; only own and assigned projects |
 
-A BOQ upload is a project: its runs, mappings and exports are visible to its uploader, people assigned to it (Upload page, **Access**), and administrators. Any other id returns 404.
+A BOQ project, with its versions, runs, mappings and exports, is visible to its creator, people assigned to it (project menu, **Project access**) and administrators. Any other id returns 404.
 
 Passwords are hashed with Argon2id. Access tokens (JWT, 15 minutes by default) are kept in memory in the browser; the refresh token is an httpOnly cookie, stored server-side only as a hash, rotated on every use, and revoked on sign-out, password change, deactivation or reuse. Failed sign-ins are throttled per account and per address. The rate limiter is in memory, so run a single backend process (or move it to Redis) and set `JWT_SECRET_KEY` explicitly before running several.
+
+### BOQ projects
+
+The home page, **My BOQ Projects**, lists one card per BOQ: name, client, status, progress and last update, with **Continue** and a menu for pause/resume, rename, revised BOQ, version history and archive. Everything else (setup, mapping, review, export, details, history) is inside the project's workspace at `/projects/<id>`.
+
+- **Data.** `boq_projects` owns everything of a BOQ. Each workbook version is a `boq_uploads` row (`project_id`, `version`, `previous_upload_id`, `change_summary`), stored in its own folder and never overwritten. Each run is a `processing_history` row with `project_id`; descriptions, mappings, review history (`mapping_approvals`) and exports hang off the run. `project_assignments` and `project_status_history` complete it. At most one run per project can be active, enforced by a partial unique index.
+- **Status** is derived from what actually happened (`app/services/projects.py: state`): draft, uploaded, processing, paused, failed, in progress (mapped, nothing reviewed), under review, approved (every suggested component approved), completed (verified export newer than the last review change). Every change is recorded in the status history.
+- **Pause and resume.** Each line's result is committed as soon as it is ready, so every line is a checkpoint. Pausing stops new lines from starting; lines already being matched finish and are saved. Resuming matches only the lines without a result. A run interrupted by a server restart comes back **paused**, not failed. A paused or archived project refuses changes on the server.
+- **Revisions.** Upload a revised BOQ from the menu. The previous column layout is reused, the versions are compared line by line (unchanged / quantity changed / changed / added / removed), and mapping starts at once. Lines whose text, section, unit and Cost Sheet Type are unchanged keep their components and every decision (approved, rejected, manual); only new or changed lines go to the engine. Earlier versions, their runs and review history stay available, and each version's workbook can be downloaded.
+- **Updating a run.** Besides the existing review actions, a line's text, unit or quantity can be corrected (the workbook values are kept alongside, and the workbook itself is not changed) and selected lines can be matched again in the background (`POST /api/jobs/{id}/rerun`).
+- **Concurrency.** `MAX_CONCURRENT_JOBS` (default 2) runs go side by side, each sending up to `AI_CONCURRENCY` lines at once; further runs wait queued. A failure in one run never affects another, and a failed run can be retried from where it stopped.
+- **Earlier data.** On first start each existing upload becomes a project (version 1) linked to its runs; only new columns are filled in. These projects belong to the pre-login "local" user, so administrators see them and can assign them to people.
 
 ### Enable AI matching
 

@@ -75,4 +75,11 @@ MIGRATIONS = (
     # Authentication (2026-11-16). Emails are stored lower-case, so a plain unique index suffices;
     # NULL (the pre-authentication "local" user) is allowed any number of times.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users (email)",
+    # Projects (2026-11-16).
+    "CREATE INDEX IF NOT EXISTS ix_boq_uploads_project ON boq_uploads (project_id, version)",
+    "CREATE INDEX IF NOT EXISTS ix_processing_history_project ON processing_history (project_id, id)",
+    "CREATE INDEX IF NOT EXISTS ix_boq_descriptions_carried ON boq_descriptions (carried_from_id)",
+    # At most one active run per project: the database itself refuses a duplicate.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_processing_history_active ON processing_history (project_id) "
+    "WHERE status IN ('queued', 'running', 'pausing')",
 )

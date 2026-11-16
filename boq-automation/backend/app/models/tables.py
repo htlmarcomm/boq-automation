@@ -57,8 +57,8 @@ class AuthSession(Base):
 
 
 class ProjectMember(Base):
-    """A user assigned to a BOQ project (a BOQ upload and the runs made from it). The uploader
-    always has access; others need a row here unless their role can see every project."""
+    """Superseded by ProjectAssignment (assignments now belong to a project, not one upload).
+    Kept so existing rows survive; they are copied to project_assignments on startup."""
     __tablename__ = "project_members"
     __table_args__ = (UniqueConstraint("boq_upload_id", "user_id"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -68,7 +68,56 @@ class ProjectMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class BOQProject(Base):
+    """One BOQ being worked on. Its workbook versions are BOQUpload rows (never overwritten),
+    its runs are ProcessingHistory rows; descriptions, mappings, review history and exports
+    hang off those runs, so everything of a project is reachable from here and from nowhere else.
+
+    status: draft uploaded processing in_progress paused under_review approved completed failed.
+    Derived from the actual workflow by services/projects.sync, never set directly by a page.
+    """
+    __tablename__ = "boq_projects"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    client_name: Mapped[str] = mapped_column(String(200), default="")
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    progress: Mapped[int] = mapped_column(Integer, default=0)  # 0-100, see services/projects.state
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)  # set aside by a user
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Plain integers: these point "forward" at rows that also point back at the project.
+    current_upload_id: Mapped[int | None] = mapped_column(Integer)
+    current_job_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class ProjectAssignment(Base):
+    """A user assigned to a project. The creator always has access; others need a row here
+    unless their role can open every project."""
+    __tablename__ = "project_assignments"
+    __table_args__ = (UniqueConstraint("project_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("boq_projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    added_by: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProjectStatusHistory(Base):
+    """Every status change of a project, automatic or by a user (pause, resume, archive)."""
+    __tablename__ = "project_status_history"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("boq_projects.id", ondelete="CASCADE"), index=True)
+    from_status: Mapped[str] = mapped_column(String(20), default="")
+    to_status: Mapped[str] = mapped_column(String(20))
+    user_id: Mapped[int | None] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class BOQUpload(Base):
+    """One version of a project's workbook. A revision is a new row with its own stored copy."""
     __tablename__ = "boq_uploads"
     id: Mapped[int] = mapped_column(primary_key=True)
     filename: Mapped[str] = mapped_column(String(300))
@@ -79,6 +128,11 @@ class BOQUpload(Base):
     has_macros: Mapped[bool] = mapped_column(Boolean, default=False)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("boq_projects.id"))  # index: see MIGRATIONS
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    previous_upload_id: Mapped[int | None] = mapped_column(Integer)
+    # What changed against the previous version: counts plus the changed lines.
+    change_summary: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class ItemMasterUpload(Base):
@@ -127,6 +181,11 @@ class ProcessingHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[int | None] = mapped_column(Integer)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("boq_projects.id"))  # index: see MIGRATIONS
+    # status also: pausing (asked to stop at the next checkpoint) and paused (resumable).
+    pause_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A revision run copies unchanged lines (with their review decisions) from this run.
+    carried_from_job_id: Mapped[int | None] = mapped_column(Integer)
     boq: Mapped[BOQUpload] = relationship()
     item_master: Mapped[ItemMasterUpload] = relationship()
 
@@ -155,6 +214,10 @@ class BOQDescription(Base):
     flag_note: Mapped[str] = mapped_column(Text, default="")
     engine: Mapped[str] = mapped_column(String(20), default="rule")
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    carried_from_id: Mapped[int | None] = mapped_column(Integer)  # the line of an earlier version it continues
+    # Engineer edits to the line's own fields: {"original": {...}, "by": user id, "at": iso time}.
+    # The workbook is never changed by these; they steer matching and the review.
+    edits: Mapped[dict] = mapped_column(JSON, default=dict)
     mappings: Mapped[list["ComponentMapping"]] = relationship(
         back_populates="description", cascade="all, delete-orphan", order_by="ComponentMapping.id")
 

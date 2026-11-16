@@ -71,11 +71,14 @@ const STATUS = {
   ingested: ["Ingested", "bg-emerald-500"], partial: ["Partially ingested", "bg-amber-500"],
   no_mappings: ["No Highside mappings", "bg-slate-300"], changed: ["Changed – reprocess", "bg-amber-500"],
   unsupported: ["Unsupported", "bg-slate-300"], ignored: ["Ignored", "bg-slate-300"], scanning: ["Scanning", "bg-brand-500"],
+  // projects and runs
+  draft: ["Draft", "bg-slate-300"], uploaded: ["Uploaded", "bg-slate-400"], in_progress: ["In progress", "bg-brand-500"],
+  paused: ["Paused", "bg-amber-500"], pausing: ["Pausing…", "bg-amber-500"], under_review: ["Under review", "bg-brand-500"],
 };
 
 export function Status({ status }) {
   const [label, dot] = STATUS[status] ?? [status, "bg-slate-400"];
-  const pulse = status === "running" || status === "processing";
+  const pulse = status === "running" || status === "processing" || status === "pausing";
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium text-slate-700">
       <span className={`h-1.5 w-1.5 rounded-full ${dot} ${pulse ? "animate-pulse" : ""}`} />{label}

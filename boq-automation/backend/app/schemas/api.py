@@ -12,6 +12,8 @@ class BOQUploadOut(ORM):
     sheets: list
     has_macros: bool
     created_at: datetime
+    project_id: int | None = None
+    version: int = 1
 
 
 class ItemMasterUploadOut(ORM):
@@ -37,6 +39,8 @@ class JobCreate(BaseModel):
     reprocess_mapped: bool = False
     # A quantity of 0: "review" maps the line and flags every suggestion; "skip" leaves it unmapped.
     zero_quantity: Literal["review", "skip"] = "review"
+    # On a revised BOQ, keep unchanged lines' components and decisions from the previous version.
+    carry_over: bool = True
 
 
 class JobOut(ORM):
@@ -53,6 +57,9 @@ class JobOut(ORM):
     error: str | None
     created_at: datetime
     finished_at: datetime | None
+    project_id: int | None = None
+    carried_from_job_id: int | None = None
+    pause_requested: bool = False
 
 
 class MappingOut(ORM):
@@ -98,6 +105,8 @@ class DescriptionOut(ORM):
     flag_note: str
     engine: str
     mappings: list[MappingOut]
+    carried_from_id: int | None = None
+    edits: dict = {}
 
 
 class AddMapping(BaseModel):

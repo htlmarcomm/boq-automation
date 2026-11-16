@@ -14,7 +14,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
 from app.core.config import get_settings
-from app.services.item_master.normalize import canon, extract_models, norm_model, search_terms
+from app.services.item_master.normalize import (
+    NOMINAL_TOLERANCE, Attrs, canon, extract_models, forms_conflict, model_base, norm_model, search_terms,
+)
 from app.services.item_master.processor import Component, reclassified
 
 
@@ -79,9 +81,12 @@ class ComponentIndex:
     def __init__(self, components: list[Component]):
         self.components = components
         self.model_map: dict[str, list[int]] = {}
+        self.base_map: dict[str, list[int]] = {}  # model family: FXFSQ50 -> every FXFSQ50xxxx record
         for i, c in enumerate(components):
             for m in c.attrs.models:
                 self.model_map.setdefault(m, []).append(i)
+                if model_base(m):
+                    self.base_map.setdefault(model_base(m), []).append(i)
         self.text = HybridTextIndex([c.search_text for c in components])
 
     def search(self, query: str, k: int = 40) -> list[tuple[Component, float]]:
@@ -97,14 +102,39 @@ class ComponentIndex:
         return [(self.components[i], float(blended[i])) for i in order]
 
     def by_models(self, models: set[str]) -> list[Component]:
-        """Every record whose brief, description or Model column states one of these models."""
+        """Every record whose brief, description or Model column states one of these models,
+        or another series of the same model family (FXFSQ50 finds FXFSQ50ARV16)."""
         seen, out = set(), []
         for m in models:
-            for i in self.model_map.get(norm_model(m), []):
+            m = norm_model(m)
+            for i in self.model_map.get(m, []) + self.base_map.get(model_base(m), []):
                 if i not in seen:
                     seen.add(i)
                     out.append(self.components[i])
         return out
+
+    def by_spec(self, attrs: Attrs, limit: int = 40) -> list[Component]:
+        """Equipment of the required capacity and a compatible unit type, from the whole index.
+        Text search misses records such as "DAIKIN FXFSQ50ARV16 IDU UNIT" for "1.59 TR" under a
+        cassette heading: their wording shares nothing with the line, only their specification."""
+        keys = [k for k in ("tr", "hp", "cfm") if k in attrs.capacity]
+        if not keys:
+            return []
+        ranked = []
+        for c in self.components:
+            has = c.attrs
+            shared = [k for k in keys if k in has.capacity]
+            if not shared or c.deprecated:
+                continue
+            gap = max(abs(attrs.capacity[k] - has.capacity[k]) / max(attrs.capacity[k], has.capacity[k], 1e-9)
+                      for k in shared)
+            if gap > NOMINAL_TOLERANCE or forms_conflict(attrs.forms, has.forms):
+                continue
+            if attrs.sides and has.sides and not attrs.sides & has.sides:
+                continue
+            ranked.append((gap, c))
+        ranked.sort(key=lambda x: x[0])
+        return [c for _, c in ranked[:limit]]
 
     def by_item_nos(self, item_nos: set[str]) -> list[Component]:
         return [c for c in self.components if c.item_no in item_nos]

@@ -5,6 +5,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
+from app.api.deps import (
+    boq_for, can, can_open_boq, current_user, description_for, export_for, job_for, mapping_for, require, visible_boq_ids,
+)
 from app.core.config import get_settings
 from app.core.cost_sheets import REGISTRY
 from app.database.session import get_db
@@ -19,16 +22,8 @@ from app.services.boq_parser.parser import parse_boq, parse_generic
 from app.services.excel_processor.workbook import WorkbookError, inspect_boq, open_values, preview_sheet
 from app.services.knowledge import service as knowledge
 
-router = APIRouter(prefix="/api")
-
-def current_user(db: Session = Depends(get_db)) -> User:
-    """v1 has no login: every action is recorded against one local user."""
-    user = db.scalar(select(User).where(User.name == "local"))
-    if user is None:
-        user = User(name="local")
-        db.add(user)
-        db.commit()
-    return user
+# Every route here needs a signed-in user; individual routes add permission and project checks.
+router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
 
 def _audit(db, desc: BOQDescription, action: str, user: User, mapping=None, previous=None, **detail) -> None:
@@ -37,18 +32,10 @@ def _audit(db, desc: BOQDescription, action: str, user: User, mapping=None, prev
                            detail=detail, user_id=user.id))
 
 
-def _desc(db, did: int) -> BOQDescription:
-    d = db.get(BOQDescription, did)
-    if d is None:
-        raise HTTPException(404, "Description not found")
-    return d
-
-
-def _mapping(db, mid: int) -> ComponentMapping:
-    m = db.get(ComponentMapping, mid)
-    if m is None:
-        raise HTTPException(404, "Mapping not found")
-    return m
+def _scoped(stmt, user: User, boq_column):
+    """Limit a query to the projects this user may open."""
+    ids = visible_boq_ids(user)
+    return stmt if ids is None else stmt.where(boq_column.in_(ids))
 
 
 def _require_eligible(desc: BOQDescription) -> None:
@@ -73,7 +60,10 @@ async def _read_excel(file: UploadFile, allowed: tuple[str, ...]) -> tuple[bytes
     name = Path(file.filename or "").name
     if not name.lower().endswith(allowed):
         raise HTTPException(400, f"Expected {' or '.join(allowed)}, got '{name}'")
-    content = await file.read()
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB")
     if not content.startswith(b"PK"):
         raise HTTPException(400, "File is not a valid Excel workbook")
     return content, name
@@ -97,7 +87,7 @@ def options():
 
 # ---- uploads ----
 @router.post("/uploads/boq", response_model=s.BOQUploadOut)
-async def upload_boq(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
+async def upload_boq(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require("boq:upload"))):
     content, name = await _read_excel(file, (".xlsx", ".xlsm"))
     path = jobs.store_upload(content, "boq", name)
     try:
@@ -113,21 +103,14 @@ async def upload_boq(file: UploadFile = File(...), db: Session = Depends(get_db)
 
 
 @router.get("/uploads/boq", response_model=list[s.BOQUploadOut])
-def list_boq(db: Session = Depends(get_db)):
-    return db.scalars(select(BOQUpload).order_by(BOQUpload.id.desc()).limit(50)).all()
+def list_boq(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return db.scalars(_scoped(select(BOQUpload), user, BOQUpload.id).order_by(BOQUpload.id.desc()).limit(50)).all()
 
 
 class LayoutIn(BaseModel):
     sheet: str
     header_row: int | None = None
     columns: dict[str, int | None] = {}
-
-
-def _boq(db, uid: int) -> BOQUpload:
-    row = db.get(BOQUpload, uid)
-    if row is None:
-        raise HTTPException(404, "Upload not found")
-    return row
 
 
 def _layout_summary(parsed) -> dict:
@@ -138,9 +121,10 @@ def _layout_summary(parsed) -> dict:
 
 
 @router.get("/uploads/boq/{uid}/layout")
-def detect_boq_layout(uid: int, sheet: str, header_row: int | None = None, db: Session = Depends(get_db)):
+def detect_boq_layout(uid: int, sheet: str, header_row: int | None = None, db: Session = Depends(get_db),
+                      user: User = Depends(current_user)):
     """Suggested columns for a worksheet, optionally from a header row the engineer picked."""
-    row = _boq(db, uid)
+    row = boq_for(db, user, uid)
     wb = open_values(row.stored_path)
     try:
         if sheet not in wb.sheetnames:
@@ -152,9 +136,9 @@ def detect_boq_layout(uid: int, sheet: str, header_row: int | None = None, db: S
 
 
 @router.put("/uploads/boq/{uid}/layout")
-def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db)):
+def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db), user: User = Depends(require("boq:upload"))):
     """Confirm which worksheet, header row and columns hold the BOQ. Nothing in the file changes."""
-    row = _boq(db, uid)
+    row = boq_for(db, user, uid)
     wb = open_values(row.stored_path)
     try:
         if body.sheet not in wb.sheetnames:
@@ -197,10 +181,8 @@ def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db)):
 
 
 @router.get("/uploads/boq/{uid}/preview")
-def boq_preview(uid: int, sheet: str | None = None, db: Session = Depends(get_db)):
-    row = db.get(BOQUpload, uid)
-    if row is None:
-        raise HTTPException(404, "Upload not found")
+def boq_preview(uid: int, sheet: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = boq_for(db, user, uid)
     try:
         return preview_sheet(row.stored_path, sheet or row.selected_sheet)
     except WorkbookError as e:
@@ -209,7 +191,7 @@ def boq_preview(uid: int, sheet: str | None = None, db: Session = Depends(get_db
 
 @router.post("/uploads/item-master", response_model=s.ItemMasterUploadOut)
 async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...), db: Session = Depends(get_db),
-                             user: User = Depends(current_user)):
+                             user: User = Depends(require("item_master:manage"))):
     content, name = await _read_excel(file, (".xlsx",))
     path = jobs.store_upload(content, "item_master", name)
     row = ItemMasterUpload(filename=name, stored_path=str(path), size_bytes=len(content), uploaded_by=user.id)
@@ -219,12 +201,13 @@ async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...
     return row
 
 
-@router.get("/uploads/item-master", response_model=list[s.ItemMasterUploadOut])
+@router.get("/uploads/item-master", response_model=list[s.ItemMasterUploadOut],
+            dependencies=[Depends(require("item_master:view"))])
 def list_item_master(db: Session = Depends(get_db)):
     return db.scalars(select(ItemMasterUpload).order_by(ItemMasterUpload.id.desc()).limit(50)).all()
 
 
-@router.get("/item-master/{uid}/search")
+@router.get("/item-master/{uid}/search", dependencies=[Depends(require("item_master:view"))])
 def search_items(uid: int, q: str = "", cost_sheet_type: str = "", types: str = "", limit: int = Query(50, le=200), offset: int = 0,
                  db: Session = Depends(get_db)):
     stmt = select(ItemMasterComponent).where(ItemMasterComponent.upload_id == uid)
@@ -244,7 +227,7 @@ def search_items(uid: int, q: str = "", cost_sheet_type: str = "", types: str = 
          "cost": r.cost, "family": r.family} for r in rows]}
 
 
-@router.get("/item-master/{uid}/items/{item_no}")
+@router.get("/item-master/{uid}/items/{item_no}", dependencies=[Depends(require("item_master:view"))])
 def item_detail(uid: int, item_no: str, db: Session = Depends(get_db)):
     row = db.scalar(select(ItemMasterComponent).where(ItemMasterComponent.upload_id == uid,
                                                       ItemMasterComponent.item_no == item_no))
@@ -255,14 +238,14 @@ def item_detail(uid: int, item_no: str, db: Session = Depends(get_db)):
 
 # ---- jobs ----
 @router.post("/jobs", response_model=s.JobOut)
-def create_job(body: s.JobCreate, db: Session = Depends(get_db)):
+def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = Depends(require("mapping:run"))):
     cfg = get_settings()
     bad = [t for t in body.cost_sheet_types if t not in cfg.enabled_types or t not in REGISTRY]
     if bad:
         raise HTTPException(400, f"Cost Sheet Type not enabled: {', '.join(bad)}")
-    boq = db.get(BOQUpload, body.boq_upload_id)
+    boq = boq_for(db, user, body.boq_upload_id)
     im = db.get(ItemMasterUpload, body.item_master_upload_id)
-    if boq is None or im is None:
+    if im is None:
         raise HTTPException(404, "Upload not found")
     if im.status != "ready":
         raise HTTPException(409, f"Item Master is {im.status}")
@@ -276,7 +259,7 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db)):
                                      "A description column is mandatory for AI matching.")
     job = ProcessingHistory(boq_upload_id=boq.id, item_master_upload_id=im.id, sheet=body.sheet or boq.selected_sheet,
                             config=body.model_dump(exclude={"boq_upload_id", "item_master_upload_id", "sheet"}),
-                            mode=cfg.resolved_ai_mode)
+                            mode=cfg.resolved_ai_mode, created_by=user.id)
     db.add(job)
     db.commit()
     jobs.executor.submit(jobs.run_job, job.id)
@@ -284,27 +267,27 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/jobs", response_model=list[s.JobOut])
-def list_jobs(db: Session = Depends(get_db)):
-    return db.scalars(select(ProcessingHistory).order_by(ProcessingHistory.id.desc()).limit(100)).all()
+def list_jobs(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    stmt = _scoped(select(ProcessingHistory), user, ProcessingHistory.boq_upload_id)
+    return db.scalars(stmt.order_by(ProcessingHistory.id.desc()).limit(100)).all()
 
 
 @router.get("/jobs/{jid}", response_model=s.JobOut)
-def get_job(jid: int, db: Session = Depends(get_db)):
-    job = db.get(ProcessingHistory, jid)
-    if job is None:
-        raise HTTPException(404, "Job not found")
-    return job
+def get_job(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return job_for(db, user, jid)
 
 
 @router.get("/jobs/{jid}/descriptions", response_model=list[s.DescriptionOut])
-def descriptions(jid: int, db: Session = Depends(get_db)):
+def descriptions(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    job_for(db, user, jid)
     stmt = (select(BOQDescription).where(BOQDescription.job_id == jid).options(selectinload(BOQDescription.mappings))
             .order_by(BOQDescription.row_number))
     return db.scalars(stmt).all()
 
 
 @router.get("/jobs/{jid}/audit")
-def audit(jid: int, db: Session = Depends(get_db)):
+def audit(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    job_for(db, user, jid)
     rows = db.scalars(select(MappingApproval).where(MappingApproval.job_id == jid).order_by(MappingApproval.id.desc())
                       .limit(500)).all()
     return [{"id": r.id, "description_id": r.description_id, "action": r.action, "item_no": r.item_no,
@@ -313,8 +296,8 @@ def audit(jid: int, db: Session = Depends(get_db)):
 
 # ---- review ----
 @router.post("/mappings/{mid}/approve", response_model=s.MappingOut)
-def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    m = _mapping(db, mid)
+def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
+    m = mapping_for(db, user, mid)
     m.status = "approved"
     _audit(db, m.description, "approve", user, m)
     knowledge.sync_feedback(db, m.description)
@@ -323,8 +306,8 @@ def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(curren
 
 
 @router.post("/mappings/{mid}/incorrect", response_model=s.MappingOut)
-def incorrect(mid: int, body: s.MarkIncorrect, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    m = _mapping(db, mid)
+def incorrect(mid: int, body: s.MarkIncorrect, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    m = mapping_for(db, user, mid)
     m.status = "incorrect"
     _audit(db, m.description, "mark_incorrect", user, m, note=body.note)
     knowledge.sync_feedback(db, m.description)
@@ -333,8 +316,8 @@ def incorrect(mid: int, body: s.MarkIncorrect, db: Session = Depends(get_db), us
 
 
 @router.delete("/mappings/{mid}")
-def remove(mid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    m = _mapping(db, mid)
+def remove(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    m = mapping_for(db, user, mid)
     desc = m.description
     _audit(db, desc, "remove", user, m, item_brief=m.item_brief)
     desc.mappings.remove(m)
@@ -356,8 +339,8 @@ def _master(db_job: ProcessingHistory, item_no: str):
 
 
 @router.post("/mappings/{mid}/replace", response_model=s.MappingOut)
-def replace(mid: int, body: s.ReplaceMapping, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    m = _mapping(db, mid)
+def replace(mid: int, body: s.ReplaceMapping, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    m = mapping_for(db, user, mid)
     desc = m.description
     job = db.get(ProcessingHistory, desc.job_id)
     c = _master(job, body.item_no)
@@ -377,8 +360,8 @@ def replace(mid: int, body: s.ReplaceMapping, db: Session = Depends(get_db), use
 
 
 @router.post("/descriptions/{did}/mappings", response_model=s.MappingOut)
-def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    desc = _desc(db, did)
+def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    desc = description_for(db, user, did)
     _require_eligible(desc)
     job = db.get(ProcessingHistory, desc.job_id)
     c = _master(job, body.item_no)
@@ -396,9 +379,9 @@ def add_mapping(did: int, body: s.AddMapping, db: Session = Depends(get_db), use
 
 
 @router.post("/descriptions/{did}/approve-all", response_model=s.DescriptionOut)
-def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
     """Approves 'pending' only: 'review' items must each be looked at individually."""
-    desc = _desc(db, did)
+    desc = description_for(db, user, did)
     for m in desc.mappings:
         if m.status == "pending":
             m.status = "approved"
@@ -409,10 +392,10 @@ def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(cu
 
 
 @router.post("/mappings/{mid}/cost-sheet-type", response_model=s.MappingOut)
-def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
     """Correct the Cost Sheet Type of one suggestion. The correction is approved, exported, and
     remembered as feedback for future runs; the Item Master's own value is kept alongside."""
-    m = _mapping(db, mid)
+    m = mapping_for(db, user, mid)
     job = db.get(ProcessingHistory, m.description.job_id)
     if body.cost_sheet_type not in REGISTRY or body.cost_sheet_type not in job.config["cost_sheet_types"]:
         raise HTTPException(400, f"'{body.cost_sheet_type}' is not one of this run's Cost Sheet Types. "
@@ -430,8 +413,8 @@ def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user
 
 
 @router.post("/descriptions/{did}/regenerate", response_model=s.DescriptionOut)
-def regenerate(did: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    desc = _desc(db, did)
+def regenerate(did: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    desc = description_for(db, user, did)
     _require_eligible(desc)
     try:
         jobs.regenerate(db, desc, user.id)
@@ -442,8 +425,8 @@ def regenerate(did: int, db: Session = Depends(get_db), user: User = Depends(cur
 
 
 @router.post("/descriptions/{did}/flag", response_model=s.DescriptionOut)
-def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    desc = _desc(db, did)
+def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    desc = description_for(db, user, did)
     desc.flagged, desc.flag_note = body.flagged, body.note
     _audit(db, desc, "flag" if body.flagged else "unflag", user, note=body.note)
     db.commit()
@@ -451,8 +434,8 @@ def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: Use
 
 
 @router.patch("/descriptions/{did}/requirements", response_model=s.DescriptionOut)
-def edit_requirements(did: int, body: s.RequirementsEdit, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    desc = _desc(db, did)
+def edit_requirements(did: int, body: s.RequirementsEdit, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
+    desc = description_for(db, user, did)
     before = dict(desc.requirements)
     desc.requirements = {**before, **body.model_dump()}
     desc.requirements_edited = True
@@ -464,46 +447,55 @@ def edit_requirements(did: int, body: s.RequirementsEdit, db: Session = Depends(
 
 # ---- export ----
 @router.post("/jobs/{jid}/export", response_model=s.ExportOut)
-def export(jid: int, db: Session = Depends(get_db)):
-    job = db.get(ProcessingHistory, jid)
-    if job is None:
-        raise HTTPException(404, "Job not found")
+def export(jid: int, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
+    job = job_for(db, user, jid)
     if job.status != "completed":
         raise HTTPException(409, f"Job is {job.status}")
     return jobs.run_export(db, job)
 
 
 @router.get("/jobs/{jid}/exports", response_model=list[s.ExportOut])
-def job_exports(jid: int, db: Session = Depends(get_db)):
+def job_exports(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    job_for(db, user, jid)
     return db.scalars(select(ExportRecord).where(ExportRecord.job_id == jid).order_by(ExportRecord.id.desc())).all()
 
 
 @router.get("/exports", response_model=list[s.ExportOut])
-def all_exports(db: Session = Depends(get_db)):
-    return db.scalars(select(ExportRecord).order_by(ExportRecord.id.desc()).limit(100)).all()
+def all_exports(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    stmt = select(ExportRecord).join(ProcessingHistory, ProcessingHistory.id == ExportRecord.job_id)
+    stmt = _scoped(stmt, user, ProcessingHistory.boq_upload_id)
+    return db.scalars(stmt.order_by(ExportRecord.id.desc()).limit(100)).all()
 
 
 @router.get("/exports/{eid}/download/{kind}")
-def download(eid: int, kind: str, db: Session = Depends(get_db)):
-    rec = db.get(ExportRecord, eid)
-    if rec is None:
-        raise HTTPException(404, "Export not found")
+def download(eid: int, kind: str, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
+    rec = export_for(db, user, eid)
     path = {"boq": rec.boq_path, "mapping": rec.mapping_report_path, "unmatched": rec.unmatched_report_path}.get(kind)
     if not path:
         raise HTTPException(404, "This export has no such file; verification may have failed")
-    return FileResponse(path, filename=Path(path).name)
+    # Only ever serve files the application wrote into its own storage folder.
+    resolved, storage = Path(path).resolve(), get_settings().storage_dir.resolve()
+    if not resolved.is_relative_to(storage) or not resolved.is_file():
+        raise HTTPException(404, "Export file not found")
+    return FileResponse(resolved, filename=resolved.name, headers={"Cache-Control": "no-store"})
 
 
 # ---- workflow progress (sidebar) ----
 @router.get("/progress")
-def progress(boq: int | None = None, master: int | None = None, job: int | None = None, db: Session = Depends(get_db)):
+def progress(boq: int | None = None, master: int | None = None, job: int | None = None, db: Session = Depends(get_db),
+             user: User = Depends(current_user)):
     """Where the user is in the workflow, in one small request instead of five large ones."""
+    # Ids of projects this user may not open count as absent (a remembered id from another account).
+    boq_row = db.get(BOQUpload, boq) if boq else None
+    boq = boq if boq_row is not None and can_open_boq(db, user, boq_row) else None
     run = db.get(ProcessingHistory, job) if job else None
+    if run is not None and not can_open_boq(db, user, run.boq):
+        run, job = None, None
     approved = bool(job and db.scalar(
         select(func.count(ComponentMapping.id)).join(BOQDescription, BOQDescription.id == ComponentMapping.description_id)
         .where(BOQDescription.job_id == job, ComponentMapping.status == "approved")))
     im = db.get(ItemMasterUpload, master) if master else None
-    return {"boqReady": bool(boq and db.get(BOQUpload, boq)), "masterReady": bool(im and im.status == "ready"),
+    return {"boqReady": bool(boq), "masterReady": bool(im and im.status == "ready"),
             "runStatus": run.status if run else None, "hasApprovals": approved,
             "exported": bool(job and db.scalar(select(func.count(ExportRecord.id)).where(
                 ExportRecord.job_id == job, ExportRecord.status == "verified")))}
@@ -511,23 +503,28 @@ def progress(boq: int | None = None, master: int | None = None, job: int | None 
 
 # ---- dashboard ----
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
+def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Figures for the projects this user may open (every project for administrators)."""
     threshold = get_settings().default_confidence_threshold
+    ids = visible_boq_ids(user)
+    jobs_q = select(ProcessingHistory.id) if ids is None else \
+        select(ProcessingHistory.id).where(ProcessingHistory.boq_upload_id.in_(ids))
     m = db.execute(select(
         func.count(ComponentMapping.id),
         func.sum(case((ComponentMapping.status == "approved", 1), else_=0)),
         func.sum(case((ComponentMapping.status.in_(("pending", "review")), 1), else_=0)),
         func.sum(case((ComponentMapping.confidence < threshold, 1), else_=0)),
-    )).one()
-    recent = db.scalars(select(ProcessingHistory).options(selectinload(ProcessingHistory.boq))
-                        .order_by(ProcessingHistory.id.desc()).limit(8)).all()
+    ).join(BOQDescription, BOQDescription.id == ComponentMapping.description_id)
+        .where(BOQDescription.job_id.in_(jobs_q))).one()
+    recent = db.scalars(_scoped(select(ProcessingHistory), user, ProcessingHistory.boq_upload_id)
+                        .options(selectinload(ProcessingHistory.boq)).order_by(ProcessingHistory.id.desc()).limit(8)).all()
     return {
-        "knowledge": knowledge.stats(db),
-        "boq_files": db.scalar(select(func.count(BOQUpload.id))) or 0,
+        "knowledge": knowledge.stats(db) if can(user, "knowledge:view") else None,
+        "boq_files": db.scalar(_scoped(select(func.count(BOQUpload.id)), user, BOQUpload.id)) or 0,
         "parent_descriptions": db.scalar(select(func.count(BOQDescription.id)).where(
-            BOQDescription.status.notin_(("skipped", "mapped", "incomplete")))) or 0,
+            BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete")))) or 0,
         "skipped_unit_qty": db.scalar(select(func.count(BOQDescription.id)).where(
-            BOQDescription.status == "incomplete")) or 0,
+            BOQDescription.job_id.in_(jobs_q), BOQDescription.status == "incomplete")) or 0,
         "components_mapped": m[0] or 0, "approved": m[1] or 0, "pending": m[2] or 0, "low_confidence": m[3] or 0,
         "recent": [{"id": j.id, "filename": j.boq.filename, "status": j.status, "mode": j.mode, "total": j.total,
                     "processed": j.processed, "created_at": j.created_at} for j in recent],
@@ -545,7 +542,7 @@ def _historical(db, hid: int) -> HistoricalBOQ:
 
 @router.post("/historical", response_model=s.HistoricalOut)
 async def upload_historical(file: UploadFile = File(...), db: Session = Depends(get_db),
-                            user: User = Depends(current_user)):
+                            user: User = Depends(require("knowledge:manage"))):
     """Add a completed, verified BOQ to the knowledge base. It is only read, never mapped.
     Processing starts automatically in the background."""
     content, name = await _read_excel(file, (".xlsx", ".xlsm"))
@@ -563,7 +560,7 @@ async def upload_historical(file: UploadFile = File(...), db: Session = Depends(
     return row
 
 
-@router.get("/historical", response_model=list[s.HistoricalOut])
+@router.get("/historical", response_model=list[s.HistoricalOut], dependencies=[Depends(require("knowledge:view"))])
 def list_historical(q: str = "", status: str = "", scan_id: int | None = None, limit: int = Query(1000, le=5000),
                     db: Session = Depends(get_db)):
     stmt = select(HistoricalBOQ).order_by(HistoricalBOQ.id.desc())
@@ -582,7 +579,7 @@ def list_historical(q: str = "", status: str = "", scan_id: int | None = None, l
 
 
 # ---- folder ingestion (declared before /historical/{hid} so "scans" is not read as an id) ----
-@router.post("/historical/scans", response_model=s.ScanOut)
+@router.post("/historical/scans", response_model=s.ScanOut, dependencies=[Depends(require("knowledge:manage"))])
 def start_scan(body: s.ScanIn, db: Session = Depends(get_db)):
     """Scan a folder (and every subfolder) on the server for historical BOQs. New files are
     ingested, unchanged files are skipped, changed files are reprocessed (or flagged when
@@ -596,12 +593,12 @@ def start_scan(body: s.ScanIn, db: Session = Depends(get_db)):
         raise HTTPException(400, str(e))
 
 
-@router.get("/historical/scans", response_model=list[s.ScanOut])
+@router.get("/historical/scans", response_model=list[s.ScanOut], dependencies=[Depends(require("knowledge:view"))])
 def list_scans(db: Session = Depends(get_db)):
     return db.scalars(select(HistoricalScan).order_by(HistoricalScan.id.desc()).limit(50)).all()
 
 
-@router.get("/historical/scans/{sid}")
+@router.get("/historical/scans/{sid}", dependencies=[Depends(require("knowledge:view"))])
 def get_scan(sid: int, status: str = "", db: Session = Depends(get_db)):
     """A scan with its complete file inventory (filename, folder, format, status, reason)."""
     scan = db.get(HistoricalScan, sid)
@@ -620,13 +617,13 @@ def get_scan(sid: int, status: str = "", db: Session = Depends(get_db)):
     return {**s.ScanOut.model_validate(scan).model_dump(mode="json"), "inventory": out}
 
 
-@router.post("/historical/retry-failed")
+@router.post("/historical/retry-failed", dependencies=[Depends(require("knowledge:manage"))])
 def retry_failed(db: Session = Depends(get_db)):
     """Queue every failed file again (re-reading folder files from their original location)."""
     return {"queued": len(knowledge.retry_failed(db))}
 
 
-@router.post("/historical/reprocess-all")
+@router.post("/historical/reprocess-all", dependencies=[Depends(require("knowledge:manage"))])
 def reprocess_all(db: Session = Depends(get_db)):
     """Re-extract every historical BOQ, for example after the extraction logic improved."""
     rows = db.scalars(select(HistoricalBOQ).where(HistoricalBOQ.status.notin_(knowledge.BUSY + ("duplicate",)),
@@ -639,12 +636,12 @@ def reprocess_all(db: Session = Depends(get_db)):
     return {"queued": len(rows)}
 
 
-@router.get("/historical/{hid}", response_model=s.HistoricalOut)
+@router.get("/historical/{hid}", response_model=s.HistoricalOut, dependencies=[Depends(require("knowledge:view"))])
 def get_historical(hid: int, db: Session = Depends(get_db)):
     return _historical(db, hid)
 
 
-@router.get("/historical/{hid}/mappings")
+@router.get("/historical/{hid}/mappings", dependencies=[Depends(require("knowledge:view"))])
 def historical_mappings(hid: int, q: str = "", scope: str = "highside", limit: int = Query(50, le=500), offset: int = 0,
                         db: Session = Depends(get_db)):
     """The parent descriptions and components extracted from one historical BOQ.
@@ -662,7 +659,7 @@ def historical_mappings(hid: int, q: str = "", scope: str = "highside", limit: i
     return {"total": total, "items": [s.KnowledgeParentOut.model_validate(r).model_dump(mode="json") for r in rows]}
 
 
-@router.post("/historical/{hid}/reprocess", response_model=s.HistoricalOut)
+@router.post("/historical/{hid}/reprocess", response_model=s.HistoricalOut, dependencies=[Depends(require("knowledge:manage"))])
 def reprocess_historical(hid: int, db: Session = Depends(get_db)):
     """Extract one file again (also the way to apply a change a folder scan detected). Its
     previous mappings are replaced, never duplicated."""
@@ -679,7 +676,7 @@ def reprocess_historical(hid: int, db: Session = Depends(get_db)):
     return h
 
 
-@router.put("/historical/{hid}/file", response_model=s.HistoricalOut)
+@router.put("/historical/{hid}/file", response_model=s.HistoricalOut, dependencies=[Depends(require("knowledge:manage"))])
 async def replace_historical(hid: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
     """Replace a historical BOQ with a corrected version; its old knowledge is removed first."""
     h = _historical(db, hid)
@@ -697,7 +694,7 @@ async def replace_historical(hid: int, file: UploadFile = File(...), db: Session
     return h
 
 
-@router.delete("/historical/{hid}")
+@router.delete("/historical/{hid}", dependencies=[Depends(require("knowledge:manage"))])
 def delete_historical(hid: int, db: Session = Depends(get_db)):
     """Remove a file and the knowledge learned from it. An original in a scanned folder is
     never touched; only the application's own copy is deleted."""
@@ -713,18 +710,18 @@ def delete_historical(hid: int, db: Session = Depends(get_db)):
 
 
 # ---- knowledge base ----
-@router.get("/knowledge/stats")
+@router.get("/knowledge/stats", dependencies=[Depends(require("knowledge:view"))])
 def knowledge_stats(db: Session = Depends(get_db)):
     return knowledge.stats(db)
 
 
-@router.post("/knowledge/index/rebuild")
+@router.post("/knowledge/index/rebuild", dependencies=[Depends(require("knowledge:manage"))])
 def rebuild_index():
     """Build the vector index now (it is otherwise rebuilt on the next mapping run)."""
     return knowledge.warm_index()
 
 
-@router.get("/knowledge/mappings")
+@router.get("/knowledge/mappings", dependencies=[Depends(require("knowledge:view"))])
 def knowledge_mappings(q: str = "", item_no: str = "", cost_sheet_type: str = "", folder: str = "",
                        limit: int = Query(25, le=200), offset: int = 0, db: Session = Depends(get_db)):
     """Search every stored historical mapping by description words, Item Number, Cost Sheet
@@ -758,7 +755,7 @@ def knowledge_mappings(q: str = "", item_no: str = "", cost_sheet_type: str = ""
     return {"total": total, "items": items}
 
 
-@router.get("/knowledge/parents/{pid}")
+@router.get("/knowledge/parents/{pid}", dependencies=[Depends(require("knowledge:view"))])
 def knowledge_parent(pid: int, db: Session = Depends(get_db)):
     """One stored mapping with full source traceability."""
     p = db.get(KnowledgeParent, pid)
@@ -772,7 +769,7 @@ def knowledge_parent(pid: int, db: Session = Depends(get_db)):
                 "extracted_at": (h.summary or {}).get("extracted_at"), "processed_at": h.processed_at}}
 
 
-@router.get("/knowledge/search")
+@router.get("/knowledge/search", dependencies=[Depends(require("knowledge:view"))])
 def knowledge_search(q: str = Query(..., min_length=2), limit: int = Query(10, le=50)):
     """What the knowledge base would offer for a description: similar verified examples whose
     technical attributes are compatible with it."""

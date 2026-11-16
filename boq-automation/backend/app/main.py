@@ -6,7 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
+from app.api.auth import router as auth_router
 from app.api.routes import router
+from app.api.users import router as users_router
 from app.core.config import get_settings
 from app.database.session import SessionLocal, ensure_schema
 from app.models.tables import ProcessingHistory, now
@@ -26,9 +28,26 @@ with SessionLocal() as db:
 knowledge.resume_pending()
 
 app = FastAPI(title="BOQ Component Mapping")
-app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",")],
-                   allow_methods=["*"], allow_headers=["*"])
+# Credentials (the refresh cookie) are only accepted from the listed origins; never "*".
+origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip() and o.strip() != "*"]
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
+                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type"],
+                   expose_headers=["Content-Disposition", "X-Auth-Error", "Retry-After"])
+app.include_router(auth_router)
+app.include_router(users_router)
 app.include_router(router)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 @app.exception_handler(Exception)

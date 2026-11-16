@@ -13,7 +13,8 @@ from app.services.boq_parser.parser import SalesLine
 from app.services.item_master.normalize import Attrs, canon, extract_attrs, tokens
 
 CLAUSE_RE = re.compile(
-    r"\b(?:ALONG\s*WITH|COMPLETE\s+WITH|COMPLETE\s+IN\s+ALL|INCLUSIVE\s+OF|INCLUDING|INCL\.?|WITH(?!OUT))\b"
+    r"\b(?:ALONG\s*WITH|COMPLETE\s+WITH|COMPLETE\s+IN\s+ALL|INCLUSIVE\s+OF|INCLUDING|INCL\.?|WITH(?!OUT)"
+    r"|CONSISTING\s+OF|CONSISTS\s+OF|COMPRISING(?:\s+OF)?|COMPRISES)\b"
     r"|(?<![\d.])\s\+\s(?![\d.])|;")
 INCLUDED_RE = re.compile(r"([A-Z][A-Z ]{2,40}?)\s+INCLUDED\b")
 SUPPLY_RE = re.compile(r"\bSUPPLY(ING)?\b|\bPROVIDING\b|\bFURNISHING\b|\bPROCUREMENT\b")
@@ -26,6 +27,34 @@ PROCESS_RE = re.compile(
 FIXING_BEFORE_RE = re.compile(r"\b(CLAMP\w*|SUPPORT\w*|FIXED|ROUTED|LAID|RUN|TIED|SECURED|ALIGNED)\W*$")
 ACTIVITY_WORDS = re.compile(r"\b(SUPPLY(ING)?|INSTALLATION|TESTING|COMMISSIONING|PROVIDING|FURNISHING|OF|AND)\b|&")
 WITHOUT_RE = re.compile(r"\bWITHOUT\b.*?(?=\s-\s|-\s*\d|$)")
+# Scope the line itself excludes: "installation of client supplied units", "supply only".
+_BY_OTHERS = r"BY (?:THE )?(?:CLIENT|OWNER|OTHERS?|EMPLOYER|CUSTOMER|MAIN CONTRACTOR)"
+NO_SUPPLY_RE = re.compile(
+    rf"\bSUPPLY\b[^.;,()]{{0,25}}\b{_BY_OTHERS}\b|\bSUPPLIED {_BY_OTHERS}\b|\b(?:CLIENT|OWNER)[- ]SUPPLIED\b"
+    r"|\bFREE[- ]ISSUE\b|\b(?:EXCLUDING|EXCLUDES|WITHOUT|EXCEPT) SUPPLY\b|\bSUPPLY (?:IS |SHALL BE )?EXCLUDED\b"
+    r"|\bINSTALLATION ONLY\b|\bONLY INSTALLATION\b")
+NO_INSTALL_RE = re.compile(
+    rf"\bINSTALLATION\b[^.;,()]{{0,25}}\b{_BY_OTHERS}\b|\bSUPPLY ONLY\b|\bONLY SUPPLY\b"
+    r"|\b(?:EXCLUDING|EXCLUDES|WITHOUT|EXCEPT) INSTALLATION\b|\bINSTALLATION (?:IS |SHALL BE )?EXCLUDED\b")
+SCOPE_NOTE_RE = re.compile(rf"\b{_BY_OTHERS}\b|\b(?:CLIENT|OWNER)[- ]SUPPLIED\b|\bFREE[- ]ISSUE\b")
+# Words in a clause that only describe the main item: "with capacity 2.56 TR / 794 CFM",
+# "with model no. FXFQ71ARV16, 4 way cassette type". Such a clause is not another component.
+SPEC_CLAUSE_WORDS = {
+    "CAPACITY", "COOLING", "HEATING", "AIRFLOW", "AIR", "FLOW", "RATED", "NOMINAL", "MODEL", "STATIC",
+    "PRESSURE", "ESP", "TSP", "MEDIUM", "HIGH", "LOW", "CASSETTE", "WAY", "HIWALL", "DUCTABLE", "TOWER",
+    "CEILING", "SUSPENDED", "MOUNTED", "CONCEALED", "FLOOR", "STANDING", "WALL", "ROUND", "CORNER", "IDU",
+    "ODU", "VRV", "DX", "INVERTER", "SPLIT", "UNIT", "HEAT", "PUMP", "DISCHARGE", "TOP", "SIDE", "REFRIGERANT",
+    "MMWG", "MMWC", "WC", "PHASE", "VOLT", "RPM", "ROW", "FPI",
+}
+# Units of a specification: they never name a component.
+SPEC_UNIT_WORDS = {"MMWG", "MMWC", "WC", "RPM", "SQM", "ROW", "FPI", "TSP", "ESP", "CKT", "PA", "STATIC"}
+# Also location words: a line made of these and figures is a specification of the heading's item.
+NOISE_WORDS = SPEC_UNIT_WORDS | {"TOP", "SIDE", "DISCHARGE", "FLOOR", "AREA", "ZONE", "BLOCK", "ROOM", "LEVEL", "WING"}
+BULK_UOM_RE = re.compile(r"^(?:R?MTR?S?|RM|RFT|M|LM|RMT|SQM|SQMT|SQFT|SQ|SQRM|KG|KGS|MT)$")
+LEADING_SPEC_RE =re.compile(r"^(?:CAPACITY\s*[:\-]?\s*)?\d+(?:[.,]\d+)?\s*(?:TR|HP|CFM|KW|LPS|CMH)\b")
+EQUIPMENT_NOUNS = {"UNIT", "AHU", "FCU", "ODU", "IDU", "CHILLER", "FAN", "PUMP", "DUCTABLE", "CASSETTE", "HIWALL",
+                   "VRV", "COMPRESSOR", "CONDENSER", "BLOWER", "DEHUMIDIFIER", "HRV", "ERV", "SPLIT", "PACKAGE",
+                   "TFA", "FAU", "ECU", "HRW", "PAU", "CSU", "AC", "MACHINE", "TOWER"}
 
 
 @dataclass
@@ -62,12 +91,54 @@ class Requirement:
 
 
 def strip_activity(text: str) -> str:
-    t = ACTIVITY_WORDS.sub(" ", text)
+    t = NO_INSTALL_RE.sub(" ", NO_SUPPLY_RE.sub(" ", text))
+    t = SCOPE_NOTE_RE.sub(" ", t)
+    t = ACTIVITY_WORDS.sub(" ", t)
     return re.sub(r"\s+", " ", t).strip(" -,:.")
 
 
-def split_clauses(text: str) -> tuple[str, list[str]]:
-    """Head phrase, plus the 'including / with / +' clauses that may name further components."""
+def _is_spec_clause(clause: str) -> bool:
+    """True when a "with ..." clause only adds figures or the unit type of the main item."""
+    a = extract_attrs(clause)
+    if not (a.capacity or a.models or a.forms or a.sides or a.refrigerants):
+        return False
+    words = {t for t in tokens(strip_activity(clause)) if not t[0].isdigit()}
+    return not (words - SPEC_CLAUSE_WORDS - a.models - a.brands)
+
+
+def _fold_specs(head: str, extras: list[tuple[str, str]]) -> tuple[str, list[tuple[str, str]]]:
+    """Read the whole line: a clause that only states the capacity, model or unit type of the
+    main item ("with capacity 2.56 TR / 794 CFM") belongs to it, not to a second component."""
+    specs = [e for _, e in extras if _is_spec_clause(e)]
+    if not specs:
+        return head, extras
+    return " ".join([head, *specs]), [(k, e) for k, e in extras if e not in specs]
+
+
+def _names_no_component(own_head: str, attrs: Attrs) -> bool:
+    """True for "18 HP (Top Discharge) for 5th floor" or "Capacity: 2.6 TR": a specification
+    whose subject is the heading above it, even though it carries a few words of its own."""
+    if not (attrs.capacity or attrs.models or attrs.sizes):
+        return False
+    words = [t for t in head_noun_tokens(strip_activity(own_head)) if not t[0].isdigit()
+             and t not in NOISE_WORDS and t not in attrs.models]
+    if set(words) & EQUIPMENT_NOUNS or attrs.forms or attrs.sides:
+        return False
+    # Few words, or a line that opens with its figures ("22 TR, 4717 lps ... - Admin, Auditorium"):
+    # what follows the figures says where the item goes, not what it is.
+    return len(words) <= 3 or bool(LEADING_SPEC_RE.match(own_head.strip()))
+
+
+SEPARATE_MARK_RE = re.compile(r"ALONG\s*WITH|\+|;")
+
+
+def split_clauses_typed(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Head phrase, plus its clauses, each marked:
+    'separate'  "along with", "+", ";": another item the line asks for;
+    'included'  "with", "including", "complete with": part of the main item and its price.
+    Verified BOQs bear this out: every unit-priced line (NOS, SET) worded "complete with /
+    including / with ..." carries at most one supply component. Lines sold by length or area
+    are the exception (see BULK_UOM_RE in build_requirement)."""
     marks = list(CLAUSE_RE.finditer(text))
     if not marks:
         return text, []
@@ -76,8 +147,15 @@ def split_clauses(text: str) -> tuple[str, list[str]]:
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         if FIXING_BEFORE_RE.search(text[:m.start()]):
             continue
-        extras.append(text[m.end():end])
+        kind = "separate" if SEPARATE_MARK_RE.search(m.group(0)) else "included"
+        extras.append((kind, text[m.end():end]))
     return text[:marks[0].start()], extras
+
+
+def split_clauses(text: str) -> tuple[str, list[str]]:
+    """Head phrase, plus the 'including / with / +' clauses that may name further components."""
+    head, typed = split_clauses_typed(text)
+    return head, [c for _, c in typed]
 
 
 def precedent_key(text: str, context: list[str]) -> str:
@@ -86,12 +164,17 @@ def precedent_key(text: str, context: list[str]) -> str:
 
 
 def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]:
+    """Supply and/or installation, from the nearest text that says so. Scope the text excludes
+    ("supply by client", "installation by others", "supply only") is taken out."""
     for text in [own, *context]:
+        no_supply, no_install = bool(NO_SUPPLY_RE.search(text)), bool(NO_INSTALL_RE.search(text))
         found = []
-        if SUPPLY_RE.search(text):
+        if SUPPLY_RE.search(NO_SUPPLY_RE.sub(" ", text)) and not no_supply:
             found.append("supply")
-        if INSTALL_RE.search(text):
+        if (INSTALL_RE.search(NO_INSTALL_RE.sub(" ", text)) or no_supply) and not no_install:
             found.append("installation")
+        if not found and no_install:
+            found.append("supply")
         if found:
             return found
     t = REGISTRY.get(cost_sheet_type)
@@ -102,7 +185,8 @@ def head_noun_tokens(subject: str) -> list[str]:
     """Words that name the thing: 'CANVAS CONNECTION FOR DUCTABLE MACHINE' is a canvas connection."""
     t = WITHOUT_RE.sub(" ", subject)
     before_for = re.split(r"\bFOR\b", t, maxsplit=1)[0]
-    return tokens(before_for) or tokens(t)
+    words = tokens(before_for) or tokens(t)
+    return [w for w in words if w not in SPEC_UNIT_WORDS]
 
 
 def _is_spec_only(own: str) -> bool:
@@ -121,23 +205,32 @@ def build_requirement(line: SalesLine) -> Requirement:
 
     included = [strip_activity(m.group(1)) for m in INCLUDED_RE.finditer(own)]
     cleaned_own = INCLUDED_RE.sub(" ", own)
-    own_head, own_extras = split_clauses(cleaned_own)
+    own_head, own_extras = _fold_specs(*split_clauses_typed(cleaned_own))
     attrs_own = extract_attrs(own_head)
 
-    # The nearest section supplies the subject when the line is only a specification ("40mm")
-    # or a model under an equipment heading ("2.01 TR FXKQ63ARV16").
+    # The nearest section supplies the subject when the line is only a specification ("40mm",
+    # "18 HP (Top Discharge)") or a model under an equipment heading ("2.01 TR FXKQ63ARV16").
     spec_only = _is_spec_only(strip_activity(own_head))
     parent = ctx[0] if ctx else ""
-    if parent and (spec_only or attrs_own.models):
-        parent_head, parent_extras = split_clauses(parent)
+    if parent and (spec_only or attrs_own.models or _names_no_component(own_head, attrs_own)):
+        parent_head, parent_extras = _fold_specs(*split_clauses_typed(parent))
         head = f"{strip_activity(parent_head)} {strip_activity(own_head)}".strip()
-        extras = parent_extras + own_extras
+        # A heading's accessories ("...; with thermostat") describe the whole group of units
+        # below it, not a further component on each capacity line: optional candidates only.
+        extras = [("included", e) for _, e in parent_extras] + own_extras
     else:
         head = strip_activity(own_head)
         extras = own_extras
-    extras = [strip_activity(e) for e in extras]
-    extras = [e for e in extras if tokens(e) and not PROCESS_RE.search(e)]
-    additional = list(dict.fromkeys(extras))
+    if BULK_UOM_RE.match(re.sub(r"[.\s]", "", (line.row.uom or "").upper())):
+        # Piping, ducting, insulation by length or area: "pipe with insulation" is two items
+        # (verified BOQs list pipe, fittings and insulation separately); a unit's accessories are not.
+        extras = [("separate", e) for _, e in extras]
+    extras = [(kind, strip_activity(e)) for kind, e in extras]
+    extras = [(kind, e) for kind, e in extras if tokens(e) and not PROCESS_RE.search(e)]
+    additional = list(dict.fromkeys(e for kind, e in extras if kind == "separate"))
+    # Accessories a "with / including / complete with" clause names are part of the main item's
+    # price: listed for the engineer as optional candidates, never added on their own.
+    included += [e for kind, e in extras if kind == "included" and e not in included]
 
     # Head attributes come from head phrases only: the line, then its section headings.
     section_heads = [split_clauses(c)[0] for c in ctx[:2]]
@@ -171,7 +264,9 @@ def _scope_items(req: Requirement, head: str, additional: list[str]) -> list[Sco
             items.append(ScopeItem(label=subject.title(), query=query, activity=activity, selection_type=kind,
                                    head_tokens=head_noun_tokens(subject), attrs=attrs, is_head=is_head))
     for inc in req.included:
-        # "Remote Controller Included" is part of the unit price; real BOQs do not add a child.
-        items.append(ScopeItem(label=inc.title(), query=inc, activity="supply", selection_type="Inferred",
-                               head_tokens=tokens(inc), attrs=extract_attrs(inc)))
+        # "Remote Controller Included" / "complete with drain pan" is part of the unit price; real
+        # BOQs do not add a child. Listed as a candidate the engineer can still pick.
+        text = f"{inc} {spec}".strip() if spec and spec not in inc else inc
+        items.append(ScopeItem(label=inc.title(), query=text, activity="supply", selection_type="Inferred",
+                               head_tokens=head_noun_tokens(inc), attrs=extract_attrs(text)))
     return items

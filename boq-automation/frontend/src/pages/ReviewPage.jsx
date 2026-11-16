@@ -7,6 +7,7 @@ import {
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
+import { useAuth } from "../context/AuthContext";
 import {
   ClassSource, Confidence, COST_SHEET_TIP, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, Menu, Modal, PageHeader,
   Progress, Segmented, Spinner, Status,
@@ -314,11 +315,32 @@ function EditSpecs({ d, onSave, onClose }) {
 
 function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit, onReclass }) {
   const { confirm } = useFeedback();
+  const canApprove = useAuth().can("mapping:approve");
   const ms = live(d);
   const rejected = d.mappings.filter((m) => m.status === "incorrect");
   const pending = ms.filter((m) => m.status === "pending").length;
   const attention = d.unmatched.length + d.notes.length;
   const status = lineStatus(d);
+  const [picked, setPicked] = useState(new Set());
+  const selected = ms.filter((m) => picked.has(m.id)); // ignores ids that no longer exist after a reload
+  const allPicked = ms.length > 0 && selected.length === ms.length;
+  const togglePick = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
+
+  async function deleteSelected() {
+    if (!selected.length) return;
+    const one = selected.length === 1;
+    const ok = await confirm({
+      title: one ? "Delete component?" : `Delete ${selected.length} components?`, action: "Delete", danger: true,
+      text: one
+        ? <>“{selected[0].item_brief}” will be removed from this line and not exported. The change is recorded in the audit history.</>
+        : <>{selected.length} components will be removed from this line and not exported. The change is recorded in the audit history.</>,
+    });
+    if (!ok) return;
+    const doomed = selected;
+    act(async () => { for (const m of doomed) await api.remove(m.id); setPicked(new Set()); },
+      one ? `Deleted ${doomed[0].item_brief}` : `Deleted ${doomed.length} components`);
+  }
+
   return (
     <div id={`line-${d.id}`} className={`card overflow-hidden transition ${open ? "ring-1 ring-brand-200" : ""}`}>
       <button className="flex w-full items-center gap-4 px-5 py-4 text-left hover:bg-slate-50/60" onClick={onToggle} aria-expanded={open}>
@@ -352,13 +374,17 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
             <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
               <table className="w-full">
                 <thead className="table-head border-b border-slate-100"><tr>
+                  <th className="w-8 !pr-0"><input type="checkbox" className="accent-brand-600" aria-label="Select all components"
+                    checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(ms.map((m) => m.id)))} /></th>
                   <th>Component to insert below this line</th><th className="hidden sm:table-cell">Item No.</th>
                   <th className="hidden md:table-cell"><span className="inline-flex items-center gap-1">Cost Sheet Type <InfoTip text={COST_SHEET_TIP} /></span></th>
                   <th>Status</th><th className="!text-right">Actions</th>
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {ms.map((m) => (
-                    <tr key={m.id} className="table-row">
+                    <tr key={m.id} className={`table-row ${picked.has(m.id) ? "bg-rose-50/40" : ""}`}>
+                      <td className="w-8 !pr-0"><input type="checkbox" className="accent-brand-600" aria-label={`Select ${m.item_brief}`}
+                        checked={picked.has(m.id)} onChange={() => togglePick(m.id)} /></td>
                       <td>
                         <button className="text-left font-medium text-slate-900 hover:text-brand-700" onClick={() => onDetails(m)}>{m.item_brief}</button>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
@@ -372,13 +398,13 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
                       <td><Status status={componentStatus(m)} /></td>
                       <td>
                         <div className="flex items-center justify-end gap-1">
-                          {m.status !== "approved" && (
+                          {canApprove && m.status !== "approved" && (
                             <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approve(m.id), `Approved ${m.item_brief}`)}><Check size={14} /> Approve</button>
                           )}
                           <button className="btn btn-ghost btn-sm" onClick={() => onPick(m)}><Replace size={14} /> Replace</button>
                           <Menu items={[
                             { label: "View details", icon: <Eye size={15} />, onClick: () => onDetails(m) },
-                            { label: "Change Cost Sheet Type", icon: <Tag size={15} />, onClick: () => onReclass(m) },
+                            { label: "Change Cost Sheet Type", icon: <Tag size={15} />, onClick: () => onReclass(m), hidden: !canApprove },
                             { label: "Mark as incorrect", icon: <ThumbsDown size={15} />, onClick: async () => {
                               if (await confirm({ title: "Mark as incorrect?", action: "Mark incorrect", danger: true,
                                 text: <>“{m.item_brief}” will be excluded from the export and not suggested for this line again.</> }))
@@ -402,7 +428,13 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button className="btn btn-secondary btn-sm" onClick={() => onPick(null)}><Plus size={14} /> Add component</button>
-            {pending > 0 && <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approveAll(d.id), `Approved ${pending} component${pending > 1 ? "s" : ""}`)}><ClipboardCheck size={14} /> Approve all pending</button>}
+            {ms.length > 0 && (
+              <button className="btn btn-secondary btn-sm text-rose-700 hover:text-rose-800 disabled:text-slate-400" disabled={!selected.length}
+                title={selected.length ? undefined : "Tick the components to delete first"} onClick={deleteSelected}>
+                <Trash2 size={14} /> {selected.length > 1 ? `Delete ${selected.length} components` : "Delete component"}
+              </button>
+            )}
+            {canApprove && pending > 0 && <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approveAll(d.id), `Approved ${pending} component${pending > 1 ? "s" : ""}`)}><ClipboardCheck size={14} /> Approve all pending</button>}
             <div className="ml-auto">
               <Menu label="Line actions" items={[
                 { label: "Line details", icon: <Eye size={15} />, onClick: onLine },

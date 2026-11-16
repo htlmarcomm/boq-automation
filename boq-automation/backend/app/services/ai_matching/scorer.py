@@ -9,7 +9,9 @@ activity, then wording. When the line has no model, model points simply do not a
 """
 from dataclasses import dataclass, field
 
-from app.services.item_master.normalize import MATERIAL_FAMILIES, Attrs, forms_conflict
+from app.services.item_master.normalize import (
+    MATERIAL_FAMILIES, NOMINAL_TOLERANCE, Attrs, forms_conflict, model_base,
+)
 from app.services.item_master.processor import Component
 
 from .requirements import ScopeItem
@@ -22,6 +24,11 @@ STRONG_HISTORY = 0.75  # history strength at which verified practice decides amo
 EQUIPMENT_WORDS = {"UNIT", "AHU", "FCU", "ODU", "IDU", "CHILLER", "FAN", "PUMP", "DUCTABLE", "CASSETTE",
                    "HIWALL", "VRV", "TOWER", "COMPRESSOR", "CONDENSER", "BLOWER", "DEHUMIDIFIER", "HRV",
                    "ERV", "SPLIT", "PACKAGE", "PACKAGED"}
+# What a unit type means in words, so "DAIKIN FXFSQ50ARV16 IDU UNIT" reads as a 4-way cassette.
+FORM_WORDS = {"CASSETTE_4WAY": {"CASSETTE", "WAY"}, "CASSETTE_2WAY": {"CASSETTE", "WAY"},
+              "CASSETTE_1WAY": {"CASSETTE", "WAY"}, "CASSETTE_CORNER": {"CASSETTE", "CORNER"},
+              "CASSETTE": {"CASSETTE"}, "HIWALL": {"HIWALL", "WALL"}, "DUCTABLE": {"DUCTABLE"},
+              "TOWER": {"TOWER", "FLOOR", "STANDING"}, "CEILING_SUSPENDED": {"CEILING", "SUSPENDED"}}
 
 
 @dataclass
@@ -31,7 +38,8 @@ class Scored:
     reasons: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    model_hit: bool = False
+    model_hit: bool = False  # exact model, or the same model family when the exact one is absent
+    model_exact: bool = False
     precedent: int = 0  # +1 approved before for this exact line, -1 marked wrong before
     history: object = None  # knowledge.index.ItemEvidence when verified BOQs used this item for similar lines
 
@@ -51,6 +59,29 @@ def _same_family(a: set[str], b: set[str]) -> bool:
 def is_equipment(c: Component) -> bool:
     a = c.attrs
     return bool(a.models or a.forms or a.sides or a.capacity or (c.token_set & EQUIPMENT_WORDS))
+
+
+def family_match(required: set[str], offered: set[str]) -> set[str]:
+    """Offered models of the family a BOQ names by its base only: "FXFSQ50" (as BOQs often
+    write it) is FXFSQ50ARV16. A full model with another series suffix (FXKQ40ARV16 vs
+    FXKQ40VE) is a different product and price, and is never matched this way."""
+    hits = set()
+    for r in required:
+        if model_base(r) != r:
+            continue
+        hits |= {o for o in offered if model_base(o) == r}
+    return hits
+
+
+def identity_tokens(c: Component) -> set[str]:
+    """What the record is, in words: model numbers and makes are checked separately, and a
+    unit type known only from the model number is spelled out."""
+    a = c.attrs
+    skip = {m for m in a.models} | a.brands
+    own = {t for t in c.token_set if not t[0].isdigit() and t not in skip}
+    for f in a.forms:
+        own |= FORM_WORDS.get(f, set())
+    return own | a.sides
 
 
 def history_strength(ev) -> float:
@@ -74,12 +105,17 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     if item.activity == "supply" and c.install_like:
         out.conflicts.append("Worded as installation but searched as supply")
 
-    model_hit = bool(req.models & has.models)
-    out.model_hit = model_hit
+    exact = bool(req.models & has.models)
+    family = set() if exact else family_match(req.models, has.models)
+    model_hit = exact or bool(family)
+    out.model_hit, out.model_exact = model_hit, exact
     if req.models:
-        if model_hit:
+        if exact:
             points += 40
             out.reasons.append(f"Exact model {', '.join(sorted(req.models & has.models))}")
+        elif family:
+            points += 36
+            out.reasons.append(f"Model {', '.join(sorted(family))} (the BOQ gives {', '.join(sorted(req.models))})")
         elif has.models:
             out.conflicts.append(f"Model {', '.join(sorted(has.models))} differs from required "
                                  f"{', '.join(sorted(req.models))}")
@@ -97,6 +133,9 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
             out.reasons.append("Equipment type " + ", ".join(sorted(req.forms & has.forms) or sorted(has.forms)))
         if req.sides and has.sides and not (req.sides & has.sides):
             out.conflicts.append(f"{'/'.join(sorted(has.sides))} item for an {'/'.join(sorted(req.sides))} requirement")
+        elif req.sides & has.sides:
+            points += 6
+            out.reasons.append("Indoor unit" if "IDU" in req.sides & has.sides else "Outdoor unit")
 
     if req.brands:
         if req.brands & has.brands:
@@ -143,19 +182,30 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         out.reasons.append("Dimensions match")
 
     equipment = is_equipment(c)
+    capacity_matched = False
     for key, label in (("tr", "TR"), ("hp", "HP"), ("cfm", "CFM"), ("kw", "kW")):
         if key in req.capacity:
             if key in has.capacity:
-                if _close(req.capacity[key], has.capacity[key]):
+                want, got = req.capacity[key], has.capacity[key]
+                nominal = key == "tr" and (key in has.inferred or key in req.inferred)
+                if _close(want, got):
                     points += 16
-                    out.reasons.append(f"Capacity {has.capacity[key]:g} {label}")
+                    capacity_matched = True
+                    out.reasons.append(f"Capacity {got:g} {label}" + (" (from the model number)" if key in has.inferred else ""))
+                elif nominal and _close(want, got, NOMINAL_TOLERANCE):
+                    # The nearest nominal size scores higher than a farther one.
+                    points += 16 * (1 - abs(want - got) / max(want, got) / NOMINAL_TOLERANCE * 0.5)
+                    capacity_matched = True
+                    out.reasons.append(f"Nominal capacity {got:g} {label} (from the model number) for {want:g} {label}")
                 elif not model_hit:
-                    out.conflicts.append(f"Capacity {has.capacity[key]:g} {label} differs from required "
-                                         f"{req.capacity[key]:g} {label}")
+                    out.conflicts.append(f"Capacity {got:g} {label} differs from required {want:g} {label}")
             elif not model_hit and equipment:
                 # Gas or piping for a 38 HP system does not state HP; equipment must.
                 capacity_unstated = True
                 out.warnings.append(f"Item does not state {label}")
+    if capacity_matched:
+        # "AHU 5100 CFM" for "6 TR, 5,100 CFM": one stated capacity that matches is enough.
+        capacity_unstated = False
 
     if req.sqmm and has.sqmm:
         if req.sqmm & has.sqmm:
@@ -178,8 +228,8 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
 
     # Component identity runs both ways. Engineers pick short master names ("LINEAR GRILLE")
     # for long BOQ wording, so the item's own words matter more than the BOQ's word count.
-    head = [t for t in item.head_tokens if not t[0].isdigit()]
-    own = {t for t in c.token_set if not t[0].isdigit()}
+    head = [t for t in item.head_tokens if not t[0].isdigit() and t not in req.models]
+    own = identity_tokens(c)
     if head and own:
         item_cov = len(own & item.line_tokens) / len(own)
         head_cov = len(own & set(head)) / len(set(head))
@@ -192,6 +242,11 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
             out.reasons.append("Names " + ", ".join(w.title() for w in named[:5]))
         elif not model_hit:
             points -= 20
+    elif not head and equipment and capacity_matched:
+        # A bare specification ("3 TR, 1200 cfm") with no heading to name the item: the matching
+        # capacity is the only identity there is, so the item is neither credited nor penalised.
+        points += 23
+        out.warnings.append("The BOQ line does not name the item; matched on capacity only")
     if item.activity == "installation" and not c.install_like:
         points -= 15  # validator.component_flags raises the review flag for this
     points += 24 * min(sim * 1.6, 1.0)

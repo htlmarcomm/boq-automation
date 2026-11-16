@@ -55,3 +55,35 @@ def engine(indexes):
 @pytest.fixture
 def line(parsed):
     return lambda uno: next(l for l in parsed.lines if l.row.unique_no == uno)
+
+
+TEST_PASSWORD = "Test-pass-2026"
+
+
+def make_user(username: str, role: str, status: str = "active", password: str = TEST_PASSWORD):
+    """Create (or reset) an account directly in the database, as scripts/create_admin.py does."""
+    from sqlalchemy import select
+
+    from app.core.security import hash_password
+    from app.database.session import SessionLocal, ensure_schema
+    from app.models.tables import User
+
+    ensure_schema()
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.name == username))
+        if user is None:
+            user = User(name=username)
+            db.add(user)
+        user.full_name, user.email, user.role, user.status = username.title(), f"{username}@example.com", role, status
+        user.password_hash, user.must_change_password = hash_password(password), False
+        db.commit()
+        return user.id
+
+
+def signed_in(client, username: str = "test-admin", role: str = "admin"):
+    """Sign the TestClient in; every later request carries the access token."""
+    make_user(username, role)
+    r = client.post("/api/auth/login", json={"identifier": username, "password": TEST_PASSWORD})
+    assert r.status_code == 200, r.text
+    client.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
+    return client

@@ -28,8 +28,11 @@ def test_model_line_under_an_including_heading_finds_its_model(engine):
 
 def test_exact_model_beats_a_closer_worded_generic_item(engine):
     r = engine.match_line(make_line("2.01 TR FXKQ63ARV16", CASSETTE_1WAY))
-    generic = [c for c in r.candidates if c["item_no"] == "CO-16799"]  # 4 WAY CASSETTE UNIT 2.02 TR
-    assert generic and generic[0]["decision"] == "rejected"
+    # CO-16799 4 WAY CASSETTE UNIT 2.02 TR: never chosen or offered; other series of the exact
+    # model (FXKQ63VE...) now fill the few rejection places shown before it.
+    assert [s.component.item_no for s in r.selections] == ["CO-01383"]
+    assert all(c["decision"] == "rejected" for c in r.candidates if c["item_no"] == "CO-16799")
+    assert any(c["decision"] == "rejected" and c["item_no"].startswith("CO-0138") for c in r.candidates)
 
 
 def test_model_written_with_spaces_or_hyphens(engine):

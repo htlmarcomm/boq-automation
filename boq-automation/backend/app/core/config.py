@@ -53,6 +53,37 @@ class Settings(BaseSettings):
     default_confidence_threshold: int = 75
     default_max_candidates: int = 5
 
+    # ---- authentication ----
+    # Signs access tokens. Set a long random value in backend/.env (never in frontend code):
+    #   python -c "import secrets; print(secrets.token_urlsafe(64))"
+    # When unset a random key is made at startup: everyone stays signed in across a restart
+    # (refresh tokens live in the database) but access tokens issued before it stop working.
+    jwt_secret_key: str | None = None
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "boq-automation"
+    access_token_expire_minutes: int = 15
+    # "Keep me signed in": the refresh token lasts this long and survives closing the browser.
+    refresh_token_expire_days: int = 14
+    # Without "keep me signed in": a browser-session cookie, and the server ends it after this.
+    session_refresh_expire_hours: int = 12
+    # Secure cookies need HTTPS. Set true in production; false only for http://localhost.
+    auth_cookie_secure: bool = False
+    auth_cookie_samesite: str = "strict"
+    # Comma-separated email domains an account may use, e.g. "htlaircon.com". Empty = any.
+    allowed_email_domains: str = ""
+    password_min_length: int = 10
+    # Failed sign-ins allowed per account and per address within the window, then refused.
+    login_max_attempts: int = 5
+    login_ip_max_attempts: int = 20
+    login_window_seconds: int = 900
+    max_upload_mb: int = 100
+    # JSON overriding which permissions each role has, e.g. {"boq_user": ["boq:view", ...]}.
+    role_permissions_json: str = ""
+
+    @property
+    def allowed_domains(self) -> list[str]:
+        return [d.strip().lower().lstrip("@") for d in self.allowed_email_domains.split(",") if d.strip()]
+
     @property
     def enabled_types(self) -> list[str]:
         return [t.strip() for t in self.enabled_cost_sheet_types.split(",") if t.strip()]

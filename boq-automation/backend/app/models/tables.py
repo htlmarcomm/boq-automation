@@ -11,10 +11,60 @@ def now() -> datetime:
 
 
 class User(Base):
+    """An application account. `name` is the unique login username (it predates authentication,
+    which is why it is not called username); `full_name` is what the interface shows.
+
+    An account without a password_hash can never sign in (the pre-authentication "local" user
+    that older audit records point to is kept that way)."""
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120), unique=True)
-    role: Mapped[str] = mapped_column(String(40), default="engineer")
+    role: Mapped[str] = mapped_column(String(40), default="boq_user")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    full_name: Mapped[str] = mapped_column(String(160), default="")
+    email: Mapped[str | None] = mapped_column(String(254))  # unique index: see ensure_schema
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | disabled
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(Integer)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "active" and bool(self.password_hash)
+
+
+class AuthSession(Base):
+    """One signed-in device. Holds the hash of its current refresh token (never the token).
+
+    Refresh tokens rotate on every use; presenting an already-rotated token means it was
+    copied, so the whole session is revoked."""
+    __tablename__ = "auth_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), index=True)
+    previous_token_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    persistent: Mapped[bool] = mapped_column(Boolean, default=False)  # "keep me signed in"
+    user_agent: Mapped[str] = mapped_column(String(300), default="")
+    ip_address: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str] = mapped_column(String(40), default="")
+
+
+class ProjectMember(Base):
+    """A user assigned to a BOQ project (a BOQ upload and the runs made from it). The uploader
+    always has access; others need a row here unless their role can see every project."""
+    __tablename__ = "project_members"
+    __table_args__ = (UniqueConstraint("boq_upload_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    boq_upload_id: Mapped[int] = mapped_column(ForeignKey("boq_uploads.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    added_by: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -76,6 +126,7 @@ class ProcessingHistory(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(Integer)
     boq: Mapped[BOQUpload] = relationship()
     item_master: Mapped[ItemMasterUpload] = relationship()
 

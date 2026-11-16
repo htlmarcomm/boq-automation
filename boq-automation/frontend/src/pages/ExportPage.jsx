@@ -4,15 +4,22 @@ import { CheckCircle2, Download, FileOutput, FileSpreadsheet, XCircle } from "lu
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
+import { useAuth } from "../context/AuthContext";
 import { dateText, Disclosure, Empty, ErrorNote, Guide, PageHeader, Spinner, Status } from "../components/ui";
 import { inScope, live } from "../utils/status";
 
 function Downloads({ rec }) {
+  const { notify } = useFeedback();
+  const [busy, setBusy] = useState(null);
+  const get = async (kind) => {
+    setBusy(kind);
+    try { await api.download(rec.id, kind); } catch (e) { notify(errorText(e), "error"); } finally { setBusy(null); }
+  };
   return (
     <div className="flex flex-wrap gap-2">
-      {rec.status === "verified" && <a className="btn btn-primary" href={api.downloadUrl(rec.id, "boq")}><Download size={15} /> Updated BOQ</a>}
-      <a className="btn btn-secondary" href={api.downloadUrl(rec.id, "mapping")}><Download size={15} /> Mapping report</a>
-      <a className="btn btn-secondary" href={api.downloadUrl(rec.id, "unmatched")}><Download size={15} /> Unmatched report</a>
+      {rec.status === "verified" && <button className="btn btn-primary" disabled={busy === "boq"} onClick={() => get("boq")}><Download size={15} /> Updated BOQ</button>}
+      <button className="btn btn-secondary" disabled={busy === "mapping"} onClick={() => get("mapping")}><Download size={15} /> Mapping report</button>
+      <button className="btn btn-secondary" disabled={busy === "unmatched"} onClick={() => get("unmatched")}><Download size={15} /> Unmatched report</button>
     </div>
   );
 }
@@ -52,6 +59,7 @@ function Latest({ rec }) {
 export default function ExportPage() {
   const { jobId, setJobId, refreshProgress } = useWork();
   const { notify, confirm } = useFeedback();
+  const { can } = useAuth();
   const [jobs, setJobs] = useState([]);
   const [records, setRecords] = useState(null);
   const [descs, setDescs] = useState([]);
@@ -95,7 +103,7 @@ export default function ExportPage() {
             <option value="" disabled>Select a run</option>
             {completed.map((j) => <option key={j.id} value={j.id}>Run #{j.id}</option>)}
           </select>
-          <button className="btn btn-primary" disabled={!jobId || busy || !approved} onClick={run}><FileOutput size={15} /> {busy ? "Exporting…" : "Export approved"}</button>
+          <button className="btn btn-primary" disabled={!jobId || busy || !approved || !can("export:run")} onClick={run}><FileOutput size={15} /> {busy ? "Exporting…" : "Export approved"}</button>
         </>} />
       <ErrorNote text={error} />
       {jobId && <Guide id="export">Exporting inserts every approved component directly below its BOQ line, highlighted yellow, with its description and

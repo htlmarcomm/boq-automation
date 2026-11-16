@@ -1,13 +1,85 @@
 import axios from "axios";
 
-const http = axios.create({ baseURL: "/api" });
+/*
+ * Authentication: the short-lived access token lives only in memory (never localStorage), so
+ * page scripts cannot steal a long-lived credential. The refresh token is an httpOnly cookie
+ * the browser sends only to /api/auth; on a 401 the client refreshes once and retries.
+ */
+const http = axios.create({ baseURL: "/api", withCredentials: true });
+const authHttp = axios.create({ baseURL: "/api/auth", withCredentials: true });
+
+let accessToken = null;
+let refreshing = null;
+let onSessionEnded = () => {};
+let onTokenRefreshed = () => {};
+
+export const auth = {
+  setToken: (t) => { accessToken = t; },
+  hasToken: () => Boolean(accessToken),
+  onSessionEnded: (fn) => { onSessionEnded = fn; },
+  onTokenRefreshed: (fn) => { onTokenRefreshed = fn; },
+
+  login: (identifier, password, remember) =>
+    authHttp.post("/login", { identifier, password, remember }).then((r) => { accessToken = r.data.access_token; return r.data; }),
+  /** One refresh at a time, shared by every request that hit a 401 meanwhile. */
+  refresh: () => {
+    refreshing ??= authHttp.post("/refresh")
+      .then((r) => { accessToken = r.data.access_token; onTokenRefreshed(r.data.user); return r.data; })
+      .finally(() => { refreshing = null; });
+    return refreshing;
+  },
+  logout: () => authHttp.post("/logout").catch(() => {}).finally(() => { accessToken = null; }),
+  logoutAll: () => http.post("/auth/logout-all").finally(() => { accessToken = null; }),
+  me: () => http.get("/auth/me").then((r) => r.data),
+  changePassword: (current_password, new_password) =>
+    http.post("/auth/change-password", { current_password, new_password }).then((r) => r.data),
+};
+
+http.interceptors.request.use((config) => {
+  if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`;
+  return config;
+});
+
+http.interceptors.response.use(undefined, async (error) => {
+  const { config, response } = error;
+  if (response?.status !== 401 || !config || config._retried) throw error;
+  config._retried = true;
+  try {
+    await auth.refresh();
+  } catch (refreshError) {
+    accessToken = null;
+    onSessionEnded(refreshError?.response?.data?.detail ?? "Your session has expired. Please sign in again.");
+    throw error;
+  }
+  return http(config);
+});
 
 export function errorText(e) {
-  return e?.response?.data?.detail ?? e?.message ?? "Request failed";
+  const d = e?.response?.data?.detail;
+  if (Array.isArray(d)) return d.map((x) => x.msg).join("; "); // request validation errors
+  return d ?? e?.message ?? "Request failed";
 }
 
 const get = (url, params) => http.get(url, { params }).then((r) => r.data);
 const post = (url, body) => http.post(url, body ?? {}).then((r) => r.data);
+const patch = (url, body) => http.patch(url, body ?? {}).then((r) => r.data);
+const del = (url) => http.delete(url).then((r) => r.data);
+
+/** Downloads go through the authenticated client (a plain link cannot carry the token). */
+async function download(url, fallbackName) {
+  const r = await http.get(url, { responseType: "blob" });
+  const header = r.headers["content-disposition"] ?? "";
+  const match = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(header);
+  const name = match ? decodeURIComponent(match[1] ?? match[2]) : fallbackName;
+  const href = URL.createObjectURL(r.data);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
+}
 
 function upload(url, file, onProgress = () => {}, method = "post") {
   const form = new FormData();
@@ -78,5 +150,16 @@ export const api = {
 
   exportJob: (id) => post(`/jobs/${id}/export`),
   exports: () => get("/exports"),
-  downloadUrl: (id, kind) => `/api/exports/${id}/download/${kind}`,
+  download: (id, kind) => download(`/exports/${id}/download/${kind}`, `export-${id}-${kind}.xlsx`),
+
+  roles: () => get("/roles"),
+  users: () => get("/users"),
+  createUser: (body) => post("/users", body),
+  updateUser: (id, body) => patch(`/users/${id}`, body),
+  resetPassword: (id, password) => post(`/users/${id}/reset-password`, { password }),
+  revokeSessions: (id) => post(`/users/${id}/revoke-sessions`),
+  directory: () => get("/users/directory"),
+  projectMembers: (boqId) => get(`/projects/${boqId}/members`),
+  addProjectMember: (boqId, user_id) => post(`/projects/${boqId}/members`, { user_id }),
+  removeProjectMember: (boqId, userId) => del(`/projects/${boqId}/members/${userId}`),
 };

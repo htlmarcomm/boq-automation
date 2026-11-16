@@ -206,7 +206,9 @@ def api(sample_master):
     from app.main import app
     from tests.test_api_flow import wait
 
+    from tests.conftest import signed_in
     with TestClient(app) as c:
+        signed_in(c)
         m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
         wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
              lambda r: r["status"] == "ready")

@@ -1,4 +1,5 @@
 """Read the Item Master and build searchable component records."""
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -6,7 +7,7 @@ import pandas as pd
 
 from app.services.excel_processor.workbook import ITEM_MASTER_REQUIRED, WorkbookError, open_values
 
-from .normalize import Attrs, canon, extract_attrs, is_deprecated, looks_like_installation, tokens
+from .normalize import Attrs, canon, extract_attrs, infer_from_models, is_deprecated, looks_like_installation, tokens
 
 
 @dataclass
@@ -77,6 +78,8 @@ def enrich(c: Component) -> None:
         c.attrs.forms |= more.forms
         c.attrs.sides |= more.sides
         c.attrs.brands |= more.brands
+        if not re.search(r"\bFOR\b", c.canon_brief):  # "FILTER FOR <model>" is an accessory
+            infer_from_models(c.attrs)  # a model found only in the Description / Model column
     c.token_set = set(tokens(c.canon_brief))
     c.deprecated = is_deprecated(c.item_brief)
     c.install_like = looks_like_installation(c.item_brief)

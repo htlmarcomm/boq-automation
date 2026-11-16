@@ -1,10 +1,16 @@
-import { BookOpenCheck, Check, LayoutGrid, Menu, Settings, X } from "lucide-react";
+import { BookOpenCheck, Check, LayoutGrid, LogOut, Menu, Settings, UserCog, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { useWork } from "../context/WorkContext";
+
+function initials(name) {
+  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+}
 
 export default function AppLayout() {
   const { progress, refreshProgress } = useWork();
+  const { user, can, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const location = useLocation();
   useEffect(() => { refreshProgress(); setOpen(false); }, [location.pathname]); // eslint-disable-line
@@ -13,7 +19,7 @@ export default function AppLayout() {
   const steps = [
     { to: "/upload", label: "Upload files", done: p.boqReady && p.masterReady, hint: "BOQ and Item Master" },
     { to: "/mapping", label: "Run mapping", done: p.runStatus === "completed", hint: "Choose scope and match" },
-    { to: "/review", label: "Review & approve", done: p.hasApprovals, hint: "Check each component" },
+    { to: "/review", label: can("mapping:approve") ? "Review & approve" : "Review & edit", done: p.hasApprovals, hint: "Check each component" },
     { to: "/exports", label: "Export BOQ", done: p.exported, hint: "Download the workbook" },
   ];
   const current = steps.findIndex((s) => !s.done);
@@ -51,8 +57,11 @@ export default function AppLayout() {
 
       <div className="eyebrow px-5 pb-2 pt-7">Workspace</div>
       <div className="space-y-0.5 px-3">
-        {[{ to: "/", label: "Overview", icon: LayoutGrid }, { to: "/knowledge", label: "Knowledge base", icon: BookOpenCheck },
-          { to: "/settings", label: "Settings", icon: Settings }].map(({ to, label, icon: Icon }) => (
+        {[{ to: "/", label: "Overview", icon: LayoutGrid },
+          { to: "/knowledge", label: "Knowledge base", icon: BookOpenCheck, perm: "knowledge:view" },
+          { to: "/users", label: "Users", icon: Users, perm: "users:manage" },
+          { to: "/settings", label: "Settings", icon: Settings, perm: "settings:manage" },
+        ].filter((l) => !l.perm || can(l.perm)).map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === "/"} className={({ isActive }) => `flex items-center gap-3 rounded-lg px-2.5 py-2 text-[13.5px] transition
             ${isActive ? "bg-white font-semibold text-slate-900 shadow-card ring-1 ring-slate-200/70" : "font-medium text-slate-600 hover:bg-white/70"}`}>
             <Icon size={16} className="text-slate-400" /> {label}
@@ -60,7 +69,17 @@ export default function AppLayout() {
         ))}
       </div>
 
-     
+      <div className="mt-auto border-t border-slate-200/80 p-3">
+        <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700" aria-hidden>{initials(user.full_name)}</div>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate text-[13px] font-semibold text-slate-900" title={user.email ?? user.username}>{user.full_name}</div>
+            <div className="truncate text-xs text-slate-500">{user.role_label}</div>
+          </div>
+          <NavLink to="/account" className="btn-icon" aria-label="Your account" title="Your account"><UserCog size={16} /></NavLink>
+          <button className="btn-icon" aria-label="Sign out" title="Sign out" onClick={() => logout()}><LogOut size={16} /></button>
+        </div>
+      </div>
     </nav>
   );
 

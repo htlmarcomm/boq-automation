@@ -26,6 +26,15 @@ PHRASES: list[tuple[str, str]] = [
     (r"\bFIXING\b|\bERECTION\b|\bMOUNTING\b", "INSTALLATION"),
     (r"\bPIPING\b|\bPIPES\b|\bPIPEWORK\b", "PIPE"),
     (r"\bDUCTING\b|\bDUCTWORK\b", "DUCT"),
+    # Abbreviations engineers use for unit types: "H.W.U", "HWU", "4way C.U.", "CSU".
+    (r"\bH\.\s?W\.?\s?U\b\.?|\bHWU\b|\bH\.\s?W\.(?=\s)", "HIWALL UNIT"),
+    (r"\b((?:1|2|4|ONE|TWO|FOUR)[- ]?WAY)\s*C\.\s?U\b\.?", r"\1 CASSETTE UNIT"),
+    (r"\bCASS?ET?TE?S?\b|\bCASSATE\b|\bCASETTES?\b", "CASSETTE"),
+    (r"\bC\.?S\.?U\b\.?", "CEILING SUSPENDED UNIT"),
+    (r"\bHIGHWALL\b", "HIWALL"),
+    # Capacity spellings: "2.5 T.R.", "2.5 RT", "Tons of refrigeration".
+    (r"\bT\.\s?R\b\.?", "TR"),
+    (r"(?<=\d)\s*RT\b|\bTONS? OF REFRIGERATION\b", " TR"),
     (r"\bOUTDOOR UNITS?\b|\bODUS?\b|\bCONDENSING UNITS?\b", "ODU"),
     (r"\bINDOOR UNITS?\b|\bINDOORS?\b|\bIDUS?\b", "IDU"),
     (r"\bAIR HANDL?I?N?G UNITS?\b|\bAHUS\b", "AHU"),
@@ -59,6 +68,8 @@ STOP = {
     "MAKE", "TYPE", "INCLUDED", "INCLUDING", "COMPLETE", "ITEM", "ITEMS", "LOT", "SET", "NOS", "MM", "INCH",
     "DIA", "SIZE", "TR", "HP", "CFM", "KW", "WORK", "WORKS", "PROPERLY", "ADEQUATE", "BETWEEN", "NON",
     "FOLLOWING", "CAPACITIES", "CAPACITY", "SPECIFICATION", "SPECIFICATIONS", "PER", "NO", "NOS.",
+    # Specification labels and scope wording: they say how, not what.
+    "ONLY", "MODEL", "CAP", "NOMINAL", "LPS", "CMH", "SUITABLE", "ABOVE", "MENTIONED", "REQUIRED",
 }
 
 # Equipment forms that are not interchangeable. A generic CASSETTE is compatible with any
@@ -79,10 +90,80 @@ OTHER_FORMS = [
 
 def equipment_forms(t: str) -> set[str]:
     """t must be canonical text."""
-    if re.search(r"\bCASSETTE\b", t):
+    if re.search(r"\bCASSETTE\b|\bROUND[- ]?FLOW\b", t):
         found = {name for name, rx in CASSETTE_FORMS if re.search(rx, t)}
         return found or {"CASSETTE"}
-    return {name for name, rx in OTHER_FORMS if re.search(rx, t)}
+    found = {name for name, rx in OTHER_FORMS if re.search(rx, t)}
+    if not found and re.search(r"\bCEILING CONCEALED\b", t):
+        found.add("DUCTABLE")
+    return found
+
+
+# What a Daikin (and similar) model number itself says, for Item Master briefs such as
+# "DAIKIN FXFSQ50ARV16 IDU UNIT" that state neither the capacity nor the unit type.
+# Indoor units: the digits are a capacity class (kW x 10). Outdoor VRV units: the digits are HP.
+IDU_FORMS = [
+    (r"^FX(?:FS?|FR|Z)Q$", {"CASSETTE_4WAY"}), (r"^FXCQ$", {"CASSETTE_2WAY"}),
+    (r"^FXKQ$", {"CASSETTE_1WAY", "CASSETTE_CORNER"}), (r"^FXEQ$", {"CASSETTE_1WAY"}),
+    (r"^FX[UH]Q$", {"CEILING_SUSPENDED"}), (r"^FXAR?Q$", {"HIWALL"}), (r"^FT[A-Z]{1,3}$", {"HIWALL"}),
+    (r"^FX(?:M|D|DR|S|DS|MF)Q$", {"DUCTABLE"}), (r"^FD(?:MFQ?|BF|R|UM)$", {"DUCTABLE"}),
+    (r"^FX[LNV]Q$", {"TOWER"}), (r"^FV[A-Z]{1,3}$", {"TOWER"}), (r"^FC[A-Z]{1,3}$", {"CASSETTE"}),
+]
+KW_CLASS = {15: 1.7, 20: 2.2, 25: 2.8, 32: 3.6, 40: 4.5, 50: 5.6, 63: 7.1, 71: 8.0, 80: 9.0, 100: 11.2,
+            125: 14.0, 140: 16.0, 200: 22.4, 250: 28.0, 400: 45.0, 500: 56.0}
+BTU_CLASS = {12, 18, 24, 30, 36, 42, 48, 54, 60}  # "FDMF36" = 36,000 BTU/h = 3 TR
+KW_PER_TR = 3.517
+# A capacity read from a model number is nominal (FXFSQ100 = 3.18 TR is sold as "3 TR"), so it is
+# compared with a wider tolerance than a capacity both sides state.
+NOMINAL_TOLERANCE = 0.12
+IDU_MODEL_RE = re.compile(r"^(F[A-Z]{1,4})(\d{2,3})(?=[A-Z]|$)")
+ODU_MODEL_RE = re.compile(r"^(R[A-Z]{0,4}Q)(\d{1,3})(?=[A-Z]|$)")
+
+
+def model_specs(model: str) -> tuple[dict[str, float], set[str], set[str]]:
+    """(capacity, forms, sides) implied by one model number; empty when it is not recognised."""
+    m = ODU_MODEL_RE.match(model)
+    if m and 4 <= int(m.group(2)) <= 130:
+        return {"hp": float(m.group(2))}, set(), {"ODU"}
+    m = IDU_MODEL_RE.match(model)
+    if not m:
+        return {}, set(), set()
+    series, digits = m.group(1), int(m.group(2))
+    forms = next((f for rx, f in IDU_FORMS if re.match(rx, series)), None)
+    if forms is None:
+        return {}, set(), set()
+    # Capacity only where the naming is certain: VRV indoor units (FX..) use the kW class; other
+    # series use thousands of BTU/h for their small sizes (FDMF36 = 3 TR, FDBF24 = 2 TR) but not
+    # consistently above that (FDR130 = 11 TR, yet FDMF140 = 4 TR), so those are left unstated.
+    cap: dict[str, float] = {}
+    if series.startswith("FX"):
+        if digits in KW_CLASS:
+            cap["tr"] = round(KW_CLASS[digits] / KW_PER_TR, 2)
+    elif digits in BTU_CLASS and not series.startswith("FT"):
+        cap["tr"] = round(digits / 12, 2)
+    return cap, set(forms), {"IDU"}
+
+
+def infer_from_models(a: "Attrs") -> None:
+    """Fill capacity, unit type and side from the model number where the text does not state them.
+    Stated values always win; inferred capacities are remembered, since they are nominal."""
+    caps: dict[str, set[float]] = {}
+    forms: set[str] = set()
+    sides: set[str] = set()
+    for model in a.models:
+        cap, f, s = model_specs(model)
+        for k, v in cap.items():
+            caps.setdefault(k, set()).add(v)
+        forms |= f
+        sides |= s
+    for k, vals in caps.items():
+        if k not in a.capacity and len(vals) == 1:
+            a.capacity[k] = vals.pop()
+            a.inferred.add(k)
+    if forms and not a.forms:
+        a.forms = forms
+    if sides and not a.sides:
+        a.sides = sides
 
 
 def forms_conflict(required: set[str], offered: set[str]) -> bool:
@@ -99,7 +180,10 @@ def forms_conflict(required: set[str], offered: set[str]) -> bool:
 
 
 def unit_sides(t: str) -> set[str]:
-    return {s for s in ("IDU", "ODU") if re.search(rf"\b{s}\b", t)}
+    out = {s for s in ("IDU", "ODU") if re.search(rf"\b{s}\b", t)}
+    if re.search(r"\bEVAPORATOR UNIT\b|\bROOM UNIT\b", t):  # the indoor unit, in older BOQ wording
+        out.add("IDU")
+    return out
 BRANDS = ["DAIKIN", "MITSUBISHI", "BLUESTAR", "MIDEA", "CARRIER", "VOLTAS", "TRANE", "SAMSUNG", "HITACHI",
           "TOSHIBA", "CARYAIRE", "LG", "PANASONIC", "HISENSE", "O GENERAL"]
 MATERIALS = ["UPVC", "CPVC", "PVC", "HDPE", "PPR", "COPPER", "GI", "MS", "SS", "ALUMINIUM", "BRASS",
@@ -120,6 +204,14 @@ UNIT_RES = {
     "cfm": re.compile(r"(?<![\d.])(\d+(?:,\d{3})*(?:\.\d+)?)\s*CFM\b"),
     "kw": re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*KW\b"),
 }
+# Airflow in other units, converted to CFM: "4717 lps", "17000 CMH".
+AIRFLOW_RES = [(re.compile(r"(?<![\d.])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:LPS|L/S)\b"), 2.119),
+               (re.compile(r"(?<![\d.])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:CMH|M3/HR?|CUM/HR?)\b"), 0.5886)]
+# Label before the figure: "Capacity (TR): 2.56", "TR - 2.56".
+TR_LABEL_RE = re.compile(r"\bTR\b\s*\)?\s*[:=-]\s*(\d+(?:\.\d+)?)(?![\d.]*\s*(?:MM|HP|KW|CFM|TR)\b)")
+# "1.5 T" means tonnes of refrigeration only on an air-conditioning unit.
+SHORT_TR_RE = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*T\b(?![-/])")
+UNIT_WORDS_RE = re.compile(r"\b(UNIT|AC|SPLIT|CASSETTE|HIWALL|DUCTABLE|IDU|ODU|AIR CONDITIONER|TOWER)\b")
 SQMM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*SQ\.?\s*MM\b")
 CORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*CORE\b")
 GAUGE_RE = re.compile(r"(?<![\d.])(\d{2})\s*(?:G\b|GA\b|GAUGE\b|GUAGE\b|SWG\b)")
@@ -181,6 +273,7 @@ class Attrs:
     forms: set[str] = field(default_factory=set)
     sides: set[str] = field(default_factory=set)
     refrigerants: set[str] = field(default_factory=set)
+    inferred: set[str] = field(default_factory=set)  # capacity keys read from a model number (nominal)
 
     def as_dict(self) -> dict:
         return {
@@ -192,7 +285,7 @@ class Attrs:
         }
 
     _SETS = ("sizes", "soft_sizes", "sqmm", "core", "gauge", "models", "brands", "materials", "forms", "sides",
-             "refrigerants")
+             "refrigerants", "inferred")
 
     def dump(self) -> dict:
         """Lossless JSON form, stored with a knowledge record so it need not be re-derived."""
@@ -260,14 +353,22 @@ def extract_attrs(text: str) -> Attrs:
         m = rx.search(t)
         if m:
             a.capacity[key] = _num(m.group(1))
+    if "cfm" not in a.capacity:
+        for rx, factor in AIRFLOW_RES:
+            m = rx.search(t)
+            if m:
+                a.capacity["cfm"] = round(_num(m.group(1)) * factor)
+                break
+    if "tr" not in a.capacity:
+        m = TR_LABEL_RE.search(t)
+        if m is None and UNIT_WORDS_RE.search(t):
+            m = SHORT_TR_RE.search(masked)
+        if m:
+            a.capacity["tr"] = _num(m.group(1))
     a.sqmm.update(float(x) for x in SQMM_RE.findall(t))
     a.core.update(float(x) for x in CORE_RE.findall(t))
     a.gauge.update(int(x) for x in GAUGE_RE.findall(t))
     a.models = extract_models(t)
-    # Daikin nomenclature: RXQ38BRY16 is a 38 HP outdoor unit.
-    rxq = re.search(r"\bRXQ(\d{1,3})[A-Z]", t)
-    if rxq and "hp" not in a.capacity:
-        a.capacity["hp"] = float(rxq.group(1))
     a.brands = {b for b in BRANDS if re.search(rf"\b{b}\b", t)}
     if re.search(r"\bBLUE STAR\b", t):
         a.brands.add("BLUESTAR")
@@ -281,7 +382,18 @@ def extract_attrs(text: str) -> Attrs:
         m = TRAILING_NUM_RE.search(t)
         if m:
             a.soft_sizes.add(float(m.group(1)))
+    # "FILTER FOR DUCTABLE FXMQ50PBV36" is an accessory of that unit, not the unit: its model
+    # says nothing about the record's own capacity or type.
+    accessory = re.search(r"\bFOR\b", t)
+    if not accessory or not any(re.search(rf"\bFOR\b.*{re.escape(m)}", t) for m in a.models):
+        infer_from_models(a)
     return a
+
+
+def model_base(model: str) -> str:
+    """The model without its series/voltage suffix: FXFSQ50ARV16 -> FXFSQ50, RXQ12ARY6 -> RXQ12."""
+    m = re.match(r"^[A-Z]+\d+", model)
+    return m.group(0) if m and len(m.group(0)) >= 5 else ""
 
 
 def is_deprecated(brief: str) -> bool:

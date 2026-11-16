@@ -171,8 +171,11 @@ class MatchingEngine:
             sizes = " ".join(f"{s:g} MM" for s in sorted(attrs.sizes | attrs.soft_sizes))
             for c, sim in index.search(f"{noun} {sizes}".strip(), k=25):
                 add(c, sim)
-        for c in index.by_models(attrs.models):  # exact model, from every master column
+        for c in index.by_models(attrs.models):  # exact model or its family, from every master column
             add(c, 1.0)
+        if item.is_head:  # equipment of this capacity and unit type anywhere in the master
+            for c in index.by_spec(attrs):
+                add(c, found.get(c.item_no, (c, 0.3))[1])
         for c in index.by_item_nos({n for n, v in precedent.items() if v > 0} | set(history)):
             add(c, found.get(c.item_no, (c, 0.4))[1])  # verified or approved before: always considered
         scored = [score_candidate(item, attrs, c, sim, precedent.get(c.item_no, 0), history.get(c.item_no))
@@ -186,10 +189,15 @@ class MatchingEngine:
         if not models:
             return
         names = ", ".join(sorted(models))
-        if any(s.model_hit and not s.rejected for s in scored):
+        if any(s.model_exact and not s.rejected for s in scored):
+            for s in scored:
+                if not s.model_exact and not s.rejected:
+                    s.conflicts.append(f"Exact model {names} is in the Item Master")
+        elif any(s.model_hit and not s.rejected for s in scored):
+            # "FXFSQ50" in the BOQ, "FXFSQ50ARV16" in the master: the family is the model asked for.
             for s in scored:
                 if not s.model_hit and not s.rejected:
-                    s.conflicts.append(f"Generic item: exact model {names} is in the Item Master")
+                    s.conflicts.append(f"Generic item: model family {names} is in the Item Master")
         else:
             for s in scored:
                 if not s.rejected:
@@ -341,7 +349,10 @@ class MatchingEngine:
             live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
             ranked, _ = _canonical_duplicate(live)
             dead = sorted((s for s in o.candidates if s.rejected), key=lambda s: (not s.model_hit, -s.score))
-            for decision, group in (("candidate", ranked[: self.config.max_candidates]), ("rejected", dead[:3])):
+            # Rejections shown: other series of the same model now compete with the generic
+            # near-misses for these places, and both are worth an engineer's glance.
+            for decision, group in (("candidate", ranked[: self.config.max_candidates]),
+                                    ("rejected", dead[: self.config.max_candidates])):
                 for s in group:
                     c = s.component
                     out.append({"scope": o.item.label, "activity": o.item.activity, "item_no": c.item_no,

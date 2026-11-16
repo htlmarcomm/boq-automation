@@ -20,3 +20,7 @@ google-genai>=3.0
 # Tests
 pytest>=8.0
 httpx>=0.27
+
+# Authentication
+PyJWT>=2.9
+argon2-cffi>=23.1

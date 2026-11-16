@@ -65,3 +65,14 @@ def ensure_schema() -> None:
                     literal = None
                 clause = f" DEFAULT {literal}" if literal is not None else ""
                 conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN {col.name} {kind}{clause}'))
+        # Constraints ALTER TABLE ADD COLUMN cannot carry. Idempotent; valid in SQLite and PostgreSQL.
+        for statement in MIGRATIONS:
+            conn.execute(text(statement))
+
+
+# Additive, idempotent schema changes beyond new columns. Append only; never edit a shipped entry.
+MIGRATIONS = (
+    # Authentication (2026-11-16). Emails are stored lower-case, so a plain unique index suffices;
+    # NULL (the pre-authentication "local" user) is allowed any number of times.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users (email)",
+)

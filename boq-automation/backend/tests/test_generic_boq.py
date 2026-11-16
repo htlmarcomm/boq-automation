@@ -250,7 +250,9 @@ def test_api_upload_map_run_and_export(tmp_path, sample_master):
     from tests.test_api_flow import wait
 
     path = client_boq(tmp_path / "odd.xlsx", header=("Ref", "Text", "Measure", "Count", "Price", "Value"))
+    from tests.conftest import signed_in
     with TestClient(app) as c:
+        signed_in(c)
         b = c.post("/api/uploads/boq", files={"file": ("odd.xlsx", path.read_bytes())})
         assert b.status_code == 200, b.text
         b = b.json()
@@ -386,7 +388,9 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
             ws.cell(r, c, v)
     path = tmp_path / "skip.xlsx"
     wb.save(path)
+    from tests.conftest import signed_in
     with TestClient(app) as c:
+        signed_in(c)
         b = c.post("/api/uploads/boq", files={"file": ("skip.xlsx", path.read_bytes())}).json()
         m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
         wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),

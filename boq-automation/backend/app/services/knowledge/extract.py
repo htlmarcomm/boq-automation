@@ -218,7 +218,8 @@ def _sales_bom(ws, header_row: int, header: list[str]) -> tuple[list[ExtractedPa
         p = parents.get(line.r)
         if p is None:
             if method == "hierarchy":
-                ctx = [a.text for a in chain(line) if a.sales != "Y" and "." in a.uno and a.text]
+                # Same rule as boq_parser.parser: every heading except the root (project title).
+                ctx = [a.text for a in chain(line) if parent_of(a) and (a.sales != "Y" or a.is_section) and a.text]
             else:
                 ctx = context_by_order(line)
             p = ExtractedParent(ws.title, line.r, line.uno or line.cust, line.text, ctx, line.uom, line.qty,

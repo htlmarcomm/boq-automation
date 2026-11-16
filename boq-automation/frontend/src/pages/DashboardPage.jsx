@@ -22,7 +22,7 @@ export default function DashboardPage() {
 
   return (
     <>
-      <PageHeader title="Overview" subtitle="All BOQ processing in this workspace" />
+      <PageHeader title="Overview" subtitle="BOQ projects you can open" />
       <ErrorNote text={error} />
 
       <div className="card mb-6 flex flex-wrap items-center gap-5 bg-gradient-to-br from-white to-brand-50/50 p-6">
@@ -46,6 +46,7 @@ export default function DashboardPage() {
             { label: "Awaiting review", value: data.pending, tone: data.pending ? "warn" : undefined },
           ]} />
 
+          {data.knowledge && (
           <div className="card mt-6 flex flex-wrap items-center gap-x-8 gap-y-3 px-6 py-4">
             <div className="flex items-center gap-3">
               <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600"><BookOpenCheck size={18} /></div>
@@ -56,8 +57,9 @@ export default function DashboardPage() {
               ["Approved in review", data.knowledge?.feedback_parents ?? 0], ["Items reclassified vs master", data.knowledge?.items_reclassified_vs_master ?? 0]].map(([k, v]) => (
               <div key={k}><div className="text-xs text-slate-500">{k}</div><div className="text-lg font-semibold tabular-nums text-slate-900">{v}</div></div>
             ))}
-            <Link className="btn btn-secondary btn-sm ml-auto" to="/knowledge">Manage</Link>
+            <Link className="btn btn-secondary btn-sm ml-auto" to="/knowledge">Open</Link>
           </div>
+          )}
 
           <h2 className="mb-3 mt-8 text-[15px] font-semibold">Recent runs</h2>
           {data.recent.length === 0 ? <Empty title="No runs yet" text="Runs appear here once mapping has started." action={<Link className="btn btn-primary" to="/upload">Get started</Link>} /> : (

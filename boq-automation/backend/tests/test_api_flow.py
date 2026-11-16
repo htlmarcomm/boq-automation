@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 @pytest.fixture(scope="module")
 def client():
     from app.main import app
+    from tests.conftest import signed_in
     with TestClient(app) as c:
-        yield c
+        yield signed_in(c)
 
 
 def wait(fn, done, timeout=120):

@@ -154,8 +154,10 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
     line_by_no: dict[str, SalesLine] = {}
     for x in rows:
         if x.sales_item == "Y":
-            # The level-1 row is the project/site title, not a scope description.
-            anc = [a for a in chain(x) if a.sales_item != "Y" and "." in a.unique_no]
+            # The root row (no parent) is the project/site title, not a scope description. Headings
+            # directly under it ("36  Ductable Ceiling Suspended FCU") are, and so are Section rows
+            # some templates mark as Sales Item = Y.
+            anc = [a for a in chain(x) if a.parent_no and (a.sales_item != "Y" or a.cost_sheet_type == "Section")]
             line = SalesLine(row=x, ancestors=anc, last_row=x.row)
             lines.append(line)
             line_by_no[x.unique_no] = line

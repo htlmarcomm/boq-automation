@@ -33,6 +33,30 @@ Open http://localhost:5173. To try it, upload the workbooks in `sample_data/`.
 
 With no `DATABASE_URL`, the app uses local SQLite. For PostgreSQL, run `docker compose up -d` and set `DATABASE_URL` in `backend/.env`. Tables are created on startup.
 
+### Sign-in and accounts
+
+Every page and API endpoint (except `/health`) needs a signed-in user. There is no public sign-up.
+
+1. Set `JWT_SECRET_KEY` in `backend/.env` (generate one with `python -c "import secrets; print(secrets.token_urlsafe(64))"`). In production also set `AUTH_COOKIE_SECURE=true` (HTTPS) and, optionally, `ALLOWED_EMAIL_DOMAINS=yourcompany.com`.
+2. Create the first administrator (the password is asked for and never echoed):
+   ```bash
+   cd backend
+   python scripts/create_admin.py --username admin --email admin@yourcompany.com --name "Your Name"
+   ```
+3. Sign in, open **Users**, and add everyone else with a temporary password; they choose their own at first sign-in.
+
+Roles (defined in `app/core/permissions.py`, overridable with `ROLE_PERMISSIONS_JSON`):
+
+| Role | Can |
+|---|---|
+| Admin | Everything: users and roles, Item Master uploads, knowledge base management, every project, settings |
+| BOQ Manager | Upload BOQs, run mapping, review **and approve**, export, view the knowledge base, assign people to projects they can open |
+| BOQ User | Upload BOQs, run mapping, review and edit (not approve), export; only own and assigned projects |
+
+A BOQ upload is a project: its runs, mappings and exports are visible to its uploader, people assigned to it (Upload page, **Access**), and administrators. Any other id returns 404.
+
+Passwords are hashed with Argon2id. Access tokens (JWT, 15 minutes by default) are kept in memory in the browser; the refresh token is an httpOnly cookie, stored server-side only as a hash, rotated on every use, and revoked on sign-out, password change, deactivation or reuse. Failed sign-ins are throttled per account and per address. The rate limiter is in memory, so run a single backend process (or move it to Redis) and set `JWT_SECRET_KEY` explicitly before running several.
+
 ### Enable AI matching
 
 Without a key the app runs rule-based, and the sidebar says so. To use a model, set one of these in `backend/.env` and restart the backend:

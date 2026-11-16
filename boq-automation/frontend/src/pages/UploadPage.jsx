@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Eye, FileSpreadsheet, Library, ShieldCheck } from "lucide-react";
+import { ArrowRight, Eye, FileSpreadsheet, Library, ShieldCheck, Users } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
 import { useFeedback } from "../components/feedback";
+import { useAuth } from "../context/AuthContext";
+import ProjectAccess from "../components/ProjectAccess";
 import { ErrorNote, FileDrop, FileSummary, Guide, Modal, PageHeader, PreviewTable, Spinner } from "../components/ui";
 import ColumnMapping, { layoutOf, LayoutStatus } from "../components/ColumnMapping";
 
@@ -45,6 +47,10 @@ export default function UploadPage() {
   const [preview, setPreview] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const [mapping, setMapping] = useState(false);
+  const [access, setAccess] = useState(false);
+  const { can } = useAuth();
+  const canUpload = can("boq:upload");
+  const canManageMaster = can("item_master:manage");
 
   const loadMasters = () => api.itemMasters().then(setMasters).catch((e) => setError(errorText(e)));
   useEffect(() => { api.boqUploads().then(setBoqs).catch((e) => setError(errorText(e))); loadMasters(); }, []); // eslint-disable-line
@@ -103,12 +109,15 @@ export default function UploadPage() {
               <LayoutStatus upload={boq} onEdit={() => setMapping(true)} />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
                 {boq.has_macros ? <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-emerald-600" /> Macros detected; exports keep them intact</span> : <span />}
-                <button className="btn btn-ghost btn-sm" onClick={openPreview} disabled={previewing}><Eye size={14} /> {previewing ? "Loading" : "Preview"}</button>
+                <span className="flex gap-1">
+                  <button className="btn btn-ghost btn-sm" onClick={() => setAccess(true)}><Users size={14} /> Access</button>
+                  <button className="btn btn-ghost btn-sm" onClick={openPreview} disabled={previewing}><Eye size={14} /> {previewing ? "Loading" : "Preview"}</button>
+                </span>
               </div>
             </>
           ) : (
             <>
-              <FileDrop accept=".xlsx,.xlsm" label="Drop the BOQ here, or browse" hint=".xlsx or .xlsm" busy={busy === "boq"} progress={progress} onFile={(f) => upload("boq", f)} />
+              {canUpload && <FileDrop accept=".xlsx,.xlsm" label="Drop the BOQ here, or browse" hint=".xlsx or .xlsm" busy={busy === "boq"} progress={progress} onFile={(f) => upload("boq", f)} />}
               <Previous items={boqs} value={boqId} onPick={(id) => { setBoqId(id); setReplacing(null); }} label={(u) => `${u.filename} (#${u.id})`} />
             </>
           )}
@@ -121,7 +130,8 @@ export default function UploadPage() {
               action={<button className="btn btn-ghost btn-sm" onClick={() => setReplacing("master")}>Change</button>} />
           ) : (
             <>
-              <FileDrop accept=".xlsx" label="Drop the Item Master here, or browse" hint=".xlsx" busy={busy === "master"} progress={progress} onFile={(f) => upload("master", f)} />
+              {canManageMaster ? <FileDrop accept=".xlsx" label="Drop the Item Master here, or browse" hint=".xlsx" busy={busy === "master"} progress={progress} onFile={(f) => upload("master", f)} />
+                : <p className="text-sm text-slate-500">Choose the Item Master to use. Only administrators upload new versions.</p>}
               <Previous items={masters} value={masterId} onPick={(id) => { setMasterId(id); setReplacing(null); }}
                 label={(u) => `${u.filename} (#${u.id}, ${u.record_count.toLocaleString()} records)`} />
             </>
@@ -129,6 +139,7 @@ export default function UploadPage() {
         </Panel>
       </div>
 
+      {access && boq && <ProjectAccess upload={boq} onClose={() => setAccess(false)} />}
       {mapping && boq && (
         <ColumnMapping upload={boq} onClose={() => setMapping(false)}
           onSaved={(u, sum) => { setBoqs(boqs.map((x) => (x.id === u.id ? u : x))); refreshProgress();

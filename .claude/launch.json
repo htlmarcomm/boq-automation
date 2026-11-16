@@ -70,6 +70,44 @@
       "env": {
         "VITE_API_PROXY": "http://127.0.0.1:8001"
       }
+    },
+    {
+      "name": "auth-api-check",
+      "runtimeExecutable": "C:\\Users\\EIS\\OneDrive\\Desktop\\BOQ Component Mapping\\boq-automation\\backend\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--port",
+        "8012"
+      ],
+      "port": 8012,
+      "cwd": "boq-automation/backend",
+      "env": {
+        "DATABASE_URL": "sqlite:///C:/Users/EIS/AppData/Local/Temp/claude/f76a2b52b4a67a4d/10289f9c-226c-46d6-9430-fb21769050cd/scratchpad/authcheck/check.db",
+        "STORAGE_DIR": "C:/Users/EIS/AppData/Local/Temp/claude/f76a2b52b4a67a4d/10289f9c-226c-46d6-9430-fb21769050cd/scratchpad/authcheck/storage",
+        "AI_MODE": "mock",
+        "BOQ_ENV_FILE": "C:/Users/EIS/AppData/Local/Temp/claude/f76a2b52b4a67a4d/10289f9c-226c-46d6-9430-fb21769050cd/scratchpad/authcheck/none.env",
+        "ACCESS_TOKEN_EXPIRE_MINUTES": "1"
+      }
+    },
+    {
+      "name": "auth-web-check",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "boq-automation/frontend",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5175",
+        "--strictPort"
+      ],
+      "port": 5175,
+      "env": {
+        "VITE_API_PROXY": "http://127.0.0.1:8012"
+      }
     }
   ]
 }

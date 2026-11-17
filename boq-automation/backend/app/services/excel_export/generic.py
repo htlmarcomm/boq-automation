@@ -5,7 +5,12 @@ specification rows and any components it already has). The row states:
 
   description column       the component's Item Brief, from the Item Master
   Component Item No.       the exact Item Master number
-  Cost Sheet Type          the reviewed classification (Highside Supply / Installation)
+  Cost Sheet Type          the reviewed classification (Highside / Lowside, Supply / Installation)
+  quantity column          the parent item's quantity, copied as the number it is (never
+                           recalculated or multiplied), in whichever column the layout detected
+                           as the quantity
+  unit column              the parent item's unit, copied as written, in the detected unit column
+                           (every other column stays blank)
 
 Existing columns with those roles are used; only missing ones are added, to the right of the
 data. Every new row is yellow across the whole row. Nothing else is restyled or moved except
@@ -35,10 +40,14 @@ ROW_ATTRS_DROPPED = re.compile(r'\s+(?:spans|ht|customHeight|hidden|outlineLevel
 
 
 def _cell(col: str, row: int, value, style: str) -> str:
-    """Text as an inline string: works whether or not the workbook has a shared-strings part."""
+    """Text as an inline string (works whether or not the workbook has a shared-strings part);
+    a number as a real numeric cell, so it sums and formats like the parent's quantity."""
     s = f' s="{style}"' if style and style != "0" else ""
     if value is None or value == "":
         return f'<c r="{col}{row}"{s}/>'
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = int(value) if float(value).is_integer() else repr(float(value))
+        return f'<c r="{col}{row}"{s}><v>{number}</v></c>'
     return f'<c r="{col}{row}"{s} t="inlineStr"><is><t xml:space="preserve">{escape(str(value))}</t></is></c>'
 
 
@@ -125,7 +134,13 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
             letters[role] = get_column_letter(next_free)
             added_cols[letters[role]] = header
             next_free += 1
-    last = max([_last_column(doc)] + [column_index_from_string(c) for c in letters.values()])
+    # The quantity column the layout detected (by its header, wherever it is). Never added: a
+    # BOQ run always has one, and without it there is nothing to copy.
+    qty_col = get_column_letter(int(cols["quantity"]) + 1) if cols.get("quantity") is not None else None
+    unit_col = get_column_letter(int(cols["unit"]) + 1) if cols.get("unit") is not None else None
+    copied = [c for c in (qty_col, unit_col) if c]
+    last = max([_last_column(doc)] + [column_index_from_string(c) for c in letters.values()]
+               + [column_index_from_string(c) for c in copied])
 
     stylesheet = StyleSheet(pkg)
     rows = doc.row_map()
@@ -148,6 +163,10 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
         for plan in group:
             values = {desc_col: plan.item_brief, letters["mapped_item_no"]: plan.item_no,
                       letters["cost_sheet_type"]: plan.cost_sheet_type}
+            if qty_col:  # the parent's quantity, exactly as read from its cell
+                values[qty_col] = line.row.billable_qty
+            if unit_col and line.row.uom:  # and its unit, as written
+                values[unit_col] = line.row.uom
 
             def body(n, values=values, styles=styles):
                 cells = sorted(set(styles) | set(values), key=column_index_from_string)
@@ -192,10 +211,14 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
         cursor[after] = cursor.get(after, 0) + 1
         expected.append({"row": mapping[after] + cursor[after], "parent_row": mapping.get(plan.parent_row),
                          "item_no": plan.item_no, "item_brief": plan.item_brief,
-                         "cost_sheet_type": plan.cost_sheet_type, "class_name": plan.class_name})
+                         "cost_sheet_type": plan.cost_sheet_type, "class_name": plan.class_name,
+                         "quantity": lines[plan.parent_row].row.billable_qty if qty_col else None,
+                         "unit": lines[plan.parent_row].row.uom if unit_col else None})
     return {"format": "generic", "expected": expected, "sheet_part": part, "header_row": header_row,
             "row_mapping": mapping, "added_rows": added, "added_columns": added_cols,
-            "columns": {"description": desc_col, **letters}, "touched_parts": sorted(touched),
+            "columns": {"description": desc_col, **letters, **({"quantity": qty_col} if qty_col else {}),
+                        **({"unit": unit_col} if unit_col else {})},
+            "touched_parts": sorted(touched),
             "source_rows": len(parsed.rows), "fill_columns": last,
             "blocks": [{"parent_row": pr, "block_end": lines[pr].last_row, "count": len(g)}
                        for pr, g in sorted(by_parent.items())],

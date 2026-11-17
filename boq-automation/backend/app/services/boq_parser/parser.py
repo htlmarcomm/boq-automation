@@ -243,7 +243,14 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     for r, v in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
         desc = _s(at(v, "description"))
         mapped = _s(at(v, "mapped_item_no"))
-        below = layout.get("components_below") or (
+        # A component row under its item: no quantity and no unit, or (as exported by this app) the
+        # item's own quantity and unit repeated, with no serial number of its own.
+        unit_here = _s(at(v, "unit"))
+        repeats_parent = (last_line is not None and not _s(at(v, "serial"))
+                          and unit_here.lower() in ("", last_line.row.uom.lower())
+                          and quantity_state(at(v, "quantity"))[0] == "valid"
+                          and _num(at(v, "quantity")) == last_line.row.billable_qty)
+        below = layout.get("components_below") or repeats_parent or (
             quantity_state(at(v, "quantity"))[0] == "missing" and not _s(at(v, "unit")))
         if mapped and last_line is not None and below:
             # A component row under its BOQ item: one Item Master number, its brief, its type.

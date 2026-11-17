@@ -2,7 +2,7 @@
 
 Maps BOQ lines to Item Master components, learns from verified historical BOQs and review decisions, lets engineers review every choice, and writes approved components into a copy of the original workbook with its macros and formatting intact.
 
-Any BOQ layout is accepted: the company's Sales BOM template and client BOQs with their own sheet names, column names and column order. Only BOQ items with both a unit and a quantity are mapped; the rest are listed as `Skipped – Unit/Quantity Missing`.
+Any BOQ layout is accepted: the company's Sales BOM template and client BOQs with their own sheet names, column names and column order. Only BOQ items with both a unit and a quantity are mapped; the rest are listed as `Skipped – Unit/Quantity Missing`. An item whose quantity or unit is 0 (`0`, `0.00`, `0 Qty`, `0 Unit`) is skipped entirely with status `zero`: it is not matched, gets no suggestions, never enters review and is not counted as a mapping failure.
 
 Technical documentation: [architecture](docs/PROJECT_ARCHITECTURE.md), [codebase guide](docs/CODEBASE_GUIDE.md), [AI mapping logic](docs/AI_MAPPING_LOGIC.md), [historical knowledge base](docs/HISTORICAL_KNOWLEDGE_BASE.md), [database schema](docs/DATABASE_SCHEMA.md), [API reference](docs/API_REFERENCE.md), [ingestion guide](docs/INGESTION_GUIDE.md), [changelog](docs/CHANGELOG.md).
 
@@ -97,7 +97,7 @@ Accuracy against real engineer-mapped BOQs, and what changed, is in [docs/MATCHI
 
 ### Knowledge base and classification priority
 
-Add completed, verified BOQs on the **Knowledge base** page: upload files (several at once, `.xlsx` or `.xlsm`, any layout) or **scan a folder** and all its subfolders. Processing starts automatically. Each file's parent descriptions with their **Highside Supply / Highside Installation** components, Item Numbers and Cost Sheet Types are extracted with their source file, folder, sheet and rows, stored in the database and indexed; Lowside and other components are kept only as out-of-scope evidence. A file counts as learned only when its status is **Ingested** or **Partially ingested**. Identical files are refused or marked **Duplicate**; rescanning a folder only processes new or changed files. Files can be searched, viewed, retried, reprocessed, replaced or removed. See [docs/INGESTION_GUIDE.md](docs/INGESTION_GUIDE.md).
+Add completed, verified BOQs on the **Knowledge base** page: upload files (several at once, `.xlsx` or `.xlsm`, any layout) or **scan a folder** and all its subfolders. Processing starts automatically. Each file's parent descriptions with their components, Item Numbers and Cost Sheet Types are extracted with their source file, folder, sheet and rows, stored in the database and indexed. Components of the enabled types (all four by default) are knowledge; overheads and other types are kept as out-of-scope evidence. Which stored mappings are in scope follows `ENABLED_COST_SHEET_TYPES` at every start (`knowledge.rescope`), so enabling or disabling a type never needs re-ingestion. A file counts as learned only when its status is **Ingested** or **Partially ingested**. Identical files are refused or marked **Duplicate**; rescanning a folder only processes new or changed files. Files can be searched, viewed, retried, reprocessed, replaced or removed. See [docs/INGESTION_GUIDE.md](docs/INGESTION_GUIDE.md).
 
 Cost Sheet Type priority, highest first:
 
@@ -114,9 +114,10 @@ Nothing is auto-approved. Items with data problems or low confidence get status 
 
 - Uploads are stored in a new folder, and the writer refuses to overwrite its source file.
 - Approved components are inserted directly below their BOQ item and highlighted yellow across the row. Sales BOM template: the template's own columns. Other BOQs: the description column holds the component description, and existing `Cost Sheet Type` / `Component Item No.` columns are used or, if missing, added to the right of the data.
+- Every component row carries its parent item's **quantity** and unit, copied as the number it is (never multiplied, summed or recalculated) into the column the layout detected as the quantity, found from its header and not by position, including the "Total" sub-column of a split quantity. Template: Billable Qty. The parent's **unit** is copied too, as written, into the detected unit column. Nothing else is copied (rate, amount and other columns stay blank), and the cells keep the parent's formatting. A re-read of an exported file still sees these rows as components (a row repeating its parent's quantity and unit with no serial number of its own).
 - Inserting rows moves every reference the way Excel's Insert Row does: formulas on all sheets, totals, defined names, merged cells, conditional formats, validations, hyperlinks, tables, comments, drawings and charts.
 - Item Numbers and descriptions are re-read from the Item Master at export time; the Cost Sheet Type is the reviewed one. Only approved components are written.
-- Each export is verified before download: macro hash, every original row at its new position, every inserted row against the master and the run's Cost Sheet Types, and sheet protection, validations, drawing and filter. A failure blocks the download.
+- Each export is verified before download: macro hash, every original row at its new position, every inserted row against the master, the run's Cost Sheet Types and its parent's quantity and unit, and sheet protection, validations, drawing and filter. A failure blocks the download.
 - `calcChain.xml` is removed and full recalculation is set, so Excel rebuilds the Summary totals on open.
 
 ## Tests and evaluation
@@ -133,9 +134,20 @@ Regenerate the samples from the originals, which are only read:
 python scripts/generate_samples.py --boq "<BOQ.xlsm>" --item-master "<ITEM MASTER.xlsx>" --out ../sample_data
 ```
 
+### Highside and Lowside
+
+All four Cost Sheet Types run through the one engine: Highside Supply, Highside Installation, Lowside Supply and Lowside Installation. Each run chooses which of them to map (Run mapping, Cost Sheet Types).
+
+- **A Sales BOM row maps to its own type.** In verified BOQs 97.5% of components carry their parent row's type, even when the row is worded "supply and installation" (the installation is its own row). So a typed row gets components of that type only.
+- **A client BOQ line (no type) is read from its wording.** Supply and/or installation come from words such as supply, providing, installation, fixing, laying, erection. The line's main item stays in the group (Highside or Lowside) that fits the line as a whole; a separately named item ("... along with PVC drain tee 75 mm") may come from the other group when it fits there clearly better, so one line can need both.
+- **The company's boundary, learned from verified BOQs, is not the textbook one.** Highside is the packaged equipment itself (VRV/VRF and split indoor and outdoor units, refnet joints, gas charging). Copper refrigerant piping, drains, cables and trays, insulation, ducting, grilles, dampers, AHUs/FCUs, chilled-water piping, valves, controls, supports and testing are Lowside in 80-96% of verified uses. The AI prompt states this, and verified evidence outranks it.
+- **Classification priority is unchanged** (verified BOQs, then approved corrections, then the Item Master): it is type-agnostic, so it already corrects Item Master records filed under the wrong side (for example drain pumps and drip trays filed as Highside but used as Lowside Supply) and flags items whose verified uses disagree.
+- **A run that maps only Highside** keeps the previous behaviour: lines that look like Lowside work are flagged for review, never given components.
+- **Lowside Installation is limited by the Item Master.** 95% of verified Lowside Installation mappings (and nearly all Highside Installation ones) use `IN-` installation codes; the Item Master has only `CO-` codes, so those cannot be suggested until an installation master is loaded. Suggestions for installation are reported as gaps rather than filled with a supply item.
+
 ## Extending scope
 
-Add a type to `ENABLED_COST_SHEET_TYPES`. Types not yet in `app/core/cost_sheets.py` need one line there.
+`ENABLED_COST_SHEET_TYPES` lists the types the app maps (all four by default). Types not yet in `app/core/cost_sheets.py` need one line there.
 
 ## Known limits
 

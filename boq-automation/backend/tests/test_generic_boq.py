@@ -344,11 +344,11 @@ def test_unit_and_quantity_both_required(unit, qty, expected):
     assert E.check(unit, state, str(qty)).eligible is expected
 
 
-def test_zero_quantity_is_configurable():
-    review = E.check("Nos", "zero", "0", "review")
-    assert review.eligible and review.flag == E.ZERO_FLAG
-    skip = E.check("Nos", "zero", "0", "skip")
-    assert not skip.eligible and "quantity is 0" in skip.reason
+def test_zero_quantity_is_always_skipped():
+    """The old per-run "review" rule is accepted but no longer maps a zero-quantity line."""
+    for rule in ("review", "skip"):
+        r = E.check("Nos", "zero", "0", rule)
+        assert not r.eligible and r.zero == "quantity" and r.reason == E.ZERO_MESSAGES["quantity"]
 
 
 def test_each_row_is_checked_on_its_own(tmp_path):
@@ -368,7 +368,7 @@ def test_each_row_is_checked_on_its_own(tmp_path):
     lines = parse_boq(path, ws.title).lines
     got = {l.row.text: E.check(l.row.uom, l.row.qty_state, l.row.qty_raw).eligible for l in lines}
     assert got == {"2.01 TR FXKQ63ARV16": True, "1.59 TR FXKQ50ARV16": False, "38 HP RXQ38BRY16": False,
-                   "1.02 TR FXAQ32ARV16": False, "0.82 TR cassette": True}
+                   "1.02 TR FXAQ32ARV16": False, "0.82 TR cassette": False}
 
 
 def test_skipped_lines_get_nothing(tmp_path, sample_master):
@@ -398,8 +398,8 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
         j = c.post("/api/jobs", json={"boq_upload_id": b["id"], "item_master_upload_id": m["id"],
                                       "cost_sheet_types": ["Highside Supply"]}).json()
         j = wait(lambda: c.get(f"/api/jobs/{j['id']}").json(), lambda r: r["status"] in ("completed", "failed"))
-        assert j["summary"]["eligibility"] == {"identified": 3, "eligible": 2, "skipped_unit_qty": 1,
-                                               "zero_quantity": 1, "zero_quantity_rule": "review"}
+        assert j["summary"]["eligibility"] == {"identified": 3, "eligible": 1, "skipped_unit_qty": 1, "skipped_zero": 1,
+                                               "skipped_zero_by": {"quantity": 1, "unit": 0, "both": 0}}
         descs = {d["description"]: d for d in c.get(f"/api/jobs/{j['id']}/descriptions").json()}
         skipped = descs["1.59 TR FXKQ50ARV16"]
         assert skipped["status"] == "incomplete" and skipped["mappings"] == [] and skipped["candidates"] == []
@@ -408,7 +408,8 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
         assert c.post(f"/api/descriptions/{skipped['id']}/regenerate").status_code == 409
 
         zero = descs["1.02 TR FXAQ32ARV16"]
-        assert zero["mappings"] and all(x["status"] == "review" and E.ZERO_FLAG in x["flags"] for x in zero["mappings"])
+        assert zero["status"] == "zero" and zero["mappings"] == [] and zero["candidates"] == []
+        assert zero["skip_reason"] == E.ZERO_MESSAGES["quantity"]
 
         for d in descs.values():
             for x in d["mappings"]:
@@ -416,6 +417,7 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
         rec = c.post(f"/api/jobs/{j['id']}/export").json()
         assert rec["status"] == "verified", rec["verification"]
         assert rec["summary"]["descriptions_skipped_unit_qty"] == 1
+        assert rec["summary"]["descriptions_skipped_zero"] == 1
         out = tmp_path / "out.xlsx"
         out.write_bytes(c.get(f"/api/exports/{rec['id']}/download/boq").content)
         ws = openpyxl.load_workbook(out).active

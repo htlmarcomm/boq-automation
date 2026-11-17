@@ -9,7 +9,7 @@ import {
   COST_SHEET_TIP, Disclosure, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, MetricStrip, Modal, PageHeader, Progress,
   Spinner, Status,
 } from "../components/ui";
-import { inScope, live, lineStatus, missingUnitQty } from "../utils/status";
+import { inScope, live, lineStatus, missingUnitQty, zeroSkipped } from "../utils/status";
 
 function RunSettings({ onStarted, onCancel }) {
   const { options, boqId, masterId } = useWork();
@@ -21,7 +21,6 @@ function RunSettings({ onStarted, onCancel }) {
   const [maxCandidates, setMaxCandidates] = useState(5);
   const [inferred, setInferred] = useState(true);
   const [manualLow, setManualLow] = useState(true);
-  const [zeroQty, setZeroQty] = useState("review");
   const [error, setError] = useState(null);
   const [starting, setStarting] = useState(false);
 
@@ -46,7 +45,7 @@ function RunSettings({ onStarted, onCancel }) {
     try {
       onStarted(await api.createJob({
         boq_upload_id: boq.id, item_master_upload_id: master.id, cost_sheet_types: types,
-        confidence_threshold: threshold, max_candidates: maxCandidates, suggest_inferred: inferred, manual_low_confidence: manualLow, zero_quantity: zeroQty,
+        confidence_threshold: threshold, max_candidates: maxCandidates, suggest_inferred: inferred, manual_low_confidence: manualLow,
       }));
     } catch (e) { setError(errorText(e)); } finally { setStarting(false); }
   }
@@ -78,11 +77,7 @@ function RunSettings({ onStarted, onCancel }) {
             <input type="range" min={0} max={100} className="w-full accent-brand-600" value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} /></label>
           <label className="text-sm"><span className="label">Alternatives kept per item</span>
             <input type="number" min={1} max={20} className="input" value={maxCandidates} onChange={(e) => setMaxCandidates(Number(e.target.value))} /></label>
-          <label className="text-sm sm:col-span-2"><span className="label flex items-center gap-1">Items with quantity 0 <InfoTip text="Items need both a unit and a quantity to be mapped. A quantity of 0 is never treated as a valid quantity silently." /></span>
-            <select className="input" value={zeroQty} onChange={(e) => setZeroQty(e.target.value)}>
-              <option value="review">Map them, and mark every suggestion for review</option>
-              <option value="skip">Skip them, like a missing quantity</option>
-            </select></label>
+          <p className="text-xs text-slate-500 sm:col-span-2">Items whose quantity or unit is 0 are always skipped: they get no components and are not sent for review.</p>
           <label className="flex items-center gap-2.5 text-sm text-slate-700"><input type="checkbox" className="accent-brand-600" checked={inferred} onChange={(e) => setInferred(e.target.checked)} /> Suggest inferred components</label>
           <label className="flex items-center gap-2.5 text-sm text-slate-700"><input type="checkbox" className="accent-brand-600" checked={manualLow} onChange={(e) => setManualLow(e.target.checked)} /> Low confidence needs individual approval</label>
         </div>
@@ -146,6 +141,36 @@ function LineDrawer({ d, onClose }) {
   );
 }
 
+/** Information only: these lines were left exactly as they are, nothing to approve or fix. */
+function ZeroNotice({ lines, onClose }) {
+  const groups = [...new Set(lines.map((d) => d.skip_reason))];
+  return (
+    <Modal title={`${lines.length} item${lines.length > 1 ? "s" : ""} skipped`} size="lg" onClose={onClose}
+      footer={<button className="btn btn-primary" onClick={onClose} autoFocus>OK</button>}>
+      <div className="space-y-5">
+        {groups.map((reason) => {
+          const these = lines.filter((d) => d.skip_reason === reason);
+          return (
+            <div key={reason}>
+              <p className="text-sm text-slate-700">{reason}</p>
+              <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+                {these.map((d) => (
+                  <li key={d.id} className="flex items-baseline gap-3 px-3 py-2 text-sm">
+                    <span className="w-14 shrink-0 text-xs text-slate-400">Row {d.row_number}</span>
+                    <span className="min-w-0 flex-1 truncate text-slate-800" title={d.description}>{d.description}</span>
+                    <span className="shrink-0 text-xs tabular-nums text-slate-500">{d.quantity} {d.uom}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+        <p className="text-xs text-slate-500">These items are kept exactly as they are in the BOQ. They are not in the review list and are not counted as unmatched.</p>
+      </div>
+    </Modal>
+  );
+}
+
 export default function MappingPage() {
   const { jobId, setJobId, refreshProgress } = useWork();
   const { notify } = useFeedback();
@@ -199,6 +224,14 @@ export default function MappingPage() {
   const running = ["queued", "running", "pausing"].includes(job?.status);
   const stopped = job?.status === "paused";
   const incomplete = useMemo(() => descs.filter(missingUnitQty), [descs]);
+  const zeros = useMemo(() => descs.filter(zeroSkipped), [descs]);
+  const [zeroNotice, setZeroNotice] = useState(false);
+  useEffect(() => { // once per run, say which lines were skipped for a 0 quantity or unit
+    if (job?.status !== "completed" || !zeros.length) return;
+    const key = `zero-notice.${job.id}`;
+    try { if (localStorage.getItem(key)) return; localStorage.setItem(key, "1"); } catch { /* convenience only */ }
+    setZeroNotice(true);
+  }, [job?.status, job?.id, zeros.length]);
   const listed = useMemo(() => descs.filter((d) => inScope(d) || missingUnitQty(d)), [descs]);
   const rows = showAll ? descs : listed;
   const hidden = descs.length - listed.length;
@@ -243,10 +276,12 @@ export default function MappingPage() {
           { label: "Identified", value: descs.length, hint: "BOQ items found in the worksheet" },
           { label: "Processed", value: scoped.length, hint: "Items with both a unit and a quantity, in the selected Cost Sheet Types" },
           { label: "Skipped: no unit/qty", value: incomplete.length, hint: "Items whose own unit or quantity is blank or not valid. They are never given components." },
+          ...(zeros.length ? [{ label: "Skipped: qty/unit 0", value: <button className="underline decoration-slate-300 underline-offset-4 hover:decoration-slate-500" onClick={() => setZeroNotice(true)}>{zeros.length}</button>,
+            hint: "Items whose quantity or unit is 0. No components are added and they are not sent for review. Click to see them." }] : []),
           { label: "Mapped", value: counts.mapped, tone: "good" },
           { label: "Review required", value: counts.review, tone: counts.review ? "warn" : undefined },
-          { label: "Outside Highside scope", value: counts.scope, tone: counts.scope ? "warn" : undefined,
-            hint: "Lines that look like Lowside or other work. Nothing is added to them automatically; review them manually." },
+          { label: "Outside this run's scope", value: counts.scope, tone: counts.scope ? "warn" : undefined,
+            hint: "Lines that look like work of a Cost Sheet Type this run does not map. Nothing is added to them automatically; review them manually." },
           { label: "Unmatched", value: counts.unmatched, tone: counts.unmatched ? "bad" : undefined },
         ]} />
       )}
@@ -283,6 +318,7 @@ export default function MappingPage() {
       )}
 
       {open && <LineDrawer d={open} onClose={() => setOpen(null)} />}
+      {zeroNotice && <ZeroNotice lines={zeros} onClose={() => setZeroNotice(false)} />}
       {configuring && (
         <Modal title="New mapping run" subtitle="The current run and its approvals are kept." size="lg" onClose={() => setConfiguring(false)}>
           <RunSettings onStarted={started} onCancel={() => setConfiguring(false)} />

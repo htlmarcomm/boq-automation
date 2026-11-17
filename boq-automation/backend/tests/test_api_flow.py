@@ -61,10 +61,15 @@ def test_rejects_workbook_without_sales_bom_columns(client):
     assert client.post("/api/uploads/boq", files={"file": ("a.xlsx", buf.getvalue())}).status_code == 422
 
 
-def test_lowside_type_is_refused_by_default(client, job):
-    r = client.post("/api/jobs", json={"boq_upload_id": job["boq_upload_id"], "item_master_upload_id": job["item_master_upload_id"],
-                                       "cost_sheet_types": ["Lowside Supply"]})
-    assert r.status_code == 400
+def test_type_not_enabled_is_refused(client, job, monkeypatch):
+    """All four types are enabled by default; a type left out of ENABLED_COST_SHEET_TYPES is refused."""
+    from app.core.config import get_settings
+    assert "Lowside Supply" in get_settings().enabled_types
+    monkeypatch.setattr(get_settings(), "enabled_cost_sheet_types", "Highside Supply,Highside Installation")
+    body = {"boq_upload_id": job["boq_upload_id"], "item_master_upload_id": job["item_master_upload_id"]}
+    r = client.post("/api/jobs", json={**body, "cost_sheet_types": ["Lowside Supply"]})
+    assert r.status_code == 400 and "not enabled" in r.json()["detail"]
+    assert client.post("/api/jobs", json={**body, "cost_sheet_types": ["Not A Type"]}).status_code == 400
 
 
 def test_job_statuses(client, job):

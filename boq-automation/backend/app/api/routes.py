@@ -61,6 +61,8 @@ def _save(db, job_id: int, user: User) -> None:
 
 
 def _require_eligible(desc: BOQDescription) -> None:
+    if desc.status == "zero":  # zero quantity or unit: deliberately left without components
+        raise HTTPException(409, desc.skip_reason or "No components can be added because the quantity or unit is 0.")
     if desc.status == "incomplete":
         raise HTTPException(409, f"{desc.skip_reason}. Components are only added to BOQ items that have "
                                  "both a unit and a quantity.")
@@ -68,7 +70,7 @@ def _require_eligible(desc: BOQDescription) -> None:
 
 def _settle(desc: BOQDescription) -> None:
     """Keep a description's status honest after manual edits."""
-    if desc.status in ("skipped", "mapped", "incomplete"):
+    if desc.status in ("skipped", "mapped", "incomplete", "zero"):
         return
     if desc.status == "scope_review" and not desc.mappings:
         return
@@ -428,6 +430,7 @@ def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(re
     """Approves 'pending' only: 'review' items must each be looked at individually."""
     desc = description_for(db, user, did)
     _lock(db, desc.job_id)
+    _require_eligible(desc)
     for m in desc.mappings:
         if m.status == "pending":
             m.status = "approved"
@@ -476,6 +479,7 @@ def regenerate(did: int, db: Session = Depends(get_db), user: User = Depends(req
 def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
     _lock(db, desc.job_id)
+    _require_eligible(desc)
     desc.flagged, desc.flag_note = body.flagged, body.note
     _audit(db, desc, "flag" if body.flagged else "unflag", user, note=body.note)
     _save(db, desc.job_id, user)
@@ -486,6 +490,7 @@ def flag(did: int, body: s.FlagRequest, db: Session = Depends(get_db), user: Use
 def edit_requirements(did: int, body: s.RequirementsEdit, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     desc = description_for(db, user, did)
     _lock(db, desc.job_id)
+    _require_eligible(desc)
     before = dict(desc.requirements)
     desc.requirements = {**before, **body.model_dump()}
     desc.requirements_edited = True
@@ -508,6 +513,7 @@ def edit_line(did: int, body: LineEdit, db: Session = Depends(get_db), user: Use
     revised BOQ for that). Use regenerate or rerun to match the line again with the edit."""
     desc = description_for(db, user, did)
     _lock(db, desc.job_id)
+    _require_eligible(desc)
     edits = dict(desc.edits or {})
     original = dict(edits.get("original", {}))
     changed = {}
@@ -542,10 +548,11 @@ def rerun(jid: int, body: RerunIn, db: Session = Depends(get_db), user: User = D
         raise HTTPException(409, f"Mapping is {job.status}; wait for it to finish first")
     if project is not None and project.current_job_id != job.id:
         raise HTTPException(409, "Only the project's current run can be re-run")
-    ids = set(db.scalars(select(BOQDescription.id).where(BOQDescription.job_id == job.id,
-                                                         BOQDescription.id.in_(body.description_ids))))
+    ids = set(db.scalars(select(BOQDescription.id).where(
+        BOQDescription.job_id == job.id, BOQDescription.id.in_(body.description_ids),
+        BOQDescription.status.notin_(("incomplete", "zero")))))
     if not ids:
-        raise HTTPException(404, "None of these lines belong to this run")
+        raise HTTPException(404, "None of these lines can be matched again in this run")
     job.status = "running"
     job.summary = {**(job.summary or {}), "rerun": {"total": len(ids), "done": 0, "failed": 0}}
     try:
@@ -639,7 +646,7 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user))
         "knowledge": knowledge.stats(db) if can(user, "knowledge:view") else None,
         "boq_files": db.scalar(_scoped(select(func.count(BOQUpload.id)), user, BOQUpload.project_id)) or 0,
         "parent_descriptions": db.scalar(select(func.count(BOQDescription.id)).where(
-            BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete")))) or 0,
+            BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete", "zero")))) or 0,
         "skipped_unit_qty": db.scalar(select(func.count(BOQDescription.id)).where(
             BOQDescription.job_id.in_(jobs_q), BOQDescription.status == "incomplete")) or 0,
         "components_mapped": m[0] or 0, "approved": m[1] or 0, "pending": m[2] or 0, "low_confidence": m[3] or 0,
@@ -759,10 +766,11 @@ def get_historical(hid: int, db: Session = Depends(get_db)):
 
 
 @router.get("/historical/{hid}/mappings", dependencies=[Depends(require("knowledge:view"))])
-def historical_mappings(hid: int, q: str = "", scope: str = "highside", limit: int = Query(50, le=500), offset: int = 0,
+def historical_mappings(hid: int, q: str = "", scope: str = "enabled", limit: int = Query(50, le=500), offset: int = 0,
                         db: Session = Depends(get_db)):
     """The parent descriptions and components extracted from one historical BOQ.
-    scope=highside (default) lists Highside mappings only; scope=all includes the
+    scope=enabled (default; "highside" is accepted as before) lists mappings of the enabled Cost
+    Sheet Types only; scope=all includes the
     out-of-scope ones kept for classification checks."""
     _historical(db, hid)
     stmt = select(KnowledgeParent).where(KnowledgeParent.historical_id == hid)

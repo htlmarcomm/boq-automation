@@ -160,7 +160,7 @@ export const api = {
   reprocessHistorical: (id) => post(`/historical/${id}/reprocess`),
   reprocessAllHistorical: () => post("/historical/reprocess-all"),
   deleteHistorical: (id) => http.delete(`/historical/${id}`).then((r) => r.data),
-  historicalMappings: (id, q = "", limit = 50, offset = 0, scope = "highside") =>
+  historicalMappings: (id, q = "", limit = 50, offset = 0, scope = "enabled") =>
     get(`/historical/${id}/mappings`, { q, limit, offset, scope }),
   retryFailedHistorical: () => post("/historical/retry-failed"),
   startScan: (root_path, reprocess_changed = true) => post("/historical/scans", { root_path, reprocess_changed }),

@@ -66,14 +66,14 @@ const STATUS = {
   unmatched: ["Unmatched", "bg-rose-500"], rejected: ["Rejected", "bg-rose-500"], failed: ["Failed", "bg-rose-500"],
   skipped: ["Out of scope", "bg-slate-300"], preserved: ["Already mapped", "bg-slate-300"],
   incomplete: ["Skipped – Unit/Qty missing", "bg-slate-400"],
-  scope_review: ["Review – outside Highside scope", "bg-amber-500"],
+  scope_review: ["Review – outside this run's scope", "bg-amber-500"],
   indexed: ["Indexed", "bg-emerald-500"], duplicate: ["Duplicate", "bg-slate-400"],
   ingested: ["Ingested", "bg-emerald-500"], partial: ["Partially ingested", "bg-amber-500"],
-  no_mappings: ["No Highside mappings", "bg-slate-300"], changed: ["Changed – reprocess", "bg-amber-500"],
+  no_mappings: ["No mappings in scope", "bg-slate-300"], changed: ["Changed – reprocess", "bg-amber-500"],
   unsupported: ["Unsupported", "bg-slate-300"], ignored: ["Ignored", "bg-slate-300"], scanning: ["Scanning", "bg-brand-500"],
   // projects and runs
   draft: ["Draft", "bg-slate-300"], uploaded: ["Uploaded", "bg-slate-400"], in_progress: ["In progress", "bg-brand-500"],
-  paused: ["Paused", "bg-amber-500"], pausing: ["Pausing…", "bg-amber-500"], under_review: ["Under review", "bg-brand-500"],
+  paused: ["Paused", "bg-amber-500"], zero: ["Skipped – quantity or unit is 0", "bg-slate-300"], pausing: ["Pausing…", "bg-amber-500"], under_review: ["Under review", "bg-brand-500"],
 };
 
 export function Status({ status }) {

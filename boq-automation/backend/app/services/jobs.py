@@ -225,7 +225,7 @@ def _carry_pool(db, job: ProcessingHistory) -> dict:
     old = db.scalars(select(BOQDescription).where(BOQDescription.job_id == job.carried_from_job_id)
                      .order_by(BOQDescription.row_number)).all()
     for d in old:
-        if d.status not in ("mapped", "incomplete"):  # decided before matching; worked out again cheaply
+        if d.status not in ("mapped", "incomplete", "zero"):  # decided before matching; worked out again cheaply
             pool[projects.line_key(d)].append(d)
     return pool
 
@@ -329,9 +329,8 @@ def _run(job_id: int, ai_client=None) -> None:
                 db.commit()
 
             to_match, flags = [], {}
-            zero_rule = cfg.get("zero_quantity", "review")
-            skipped_unit_qty = zero_qty = carried = 0
-            eligible = 0
+            skipped_unit_qty = carried = eligible = 0
+            skipped_zero = {"quantity": 0, "unit": 0, "both": 0}
             for line in parsed.lines:
                 # Counted over the whole BOQ, also for lines a resumed run already has.
                 finished_line = line.row.row in done
@@ -342,20 +341,22 @@ def _run(job_id: int, ai_client=None) -> None:
                               "mapped", True)
                     continue
                 # Mandatory: unit AND quantity on this line itself, or it is never matched.
-                ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw, zero_rule)
+                # A zero quantity or unit is skipped entirely: status "zero", not a mapping failure.
+                ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw)
                 if not ok.eligible:
-                    skipped_unit_qty += 1
+                    if ok.zero:
+                        skipped_zero[ok.zero] += 1
+                    else:
+                        skipped_unit_qty += 1
                     if not finished_line:
                         store(line, LineResult(build_requirement(line), in_scope=False, skip_reason=ok.reason),
-                              "incomplete", True)
+                              "zero" if ok.zero else "incomplete", True)
                     continue
                 eligible += 1
-                if ok.flag:
-                    zero_qty += 1
                 if finished_line:
                     continue
                 bucket = carry.get(projects._key(line))
-                if bucket:  # a zero-quantity line carries its earlier flag with it
+                if bucket:
                     _carry_line(db, job, line, bucket.pop(0), version)
                     carried += 1
                     job.processed += 1
@@ -367,7 +368,7 @@ def _run(job_id: int, ai_client=None) -> None:
             summary = dict(job.summary)
             summary["eligibility"] = {
                 "identified": len(parsed.lines), "eligible": eligible, "skipped_unit_qty": skipped_unit_qty,
-                "zero_quantity": zero_qty, "zero_quantity_rule": zero_rule}
+                "skipped_zero": sum(skipped_zero.values()), "skipped_zero_by": skipped_zero}
             if job.carried_from_job_id:
                 prev = summary.get("revision", {})
                 summary["revision"] = {"from_job": job.carried_from_job_id,
@@ -492,7 +493,7 @@ def rerun_lines(job_id: int, description_ids: list[int], user_id: int | None, ai
             if _pause_requested(db, job_id):
                 break
             desc = db.get(BOQDescription, did)
-            if desc is None or desc.job_id != job_id or desc.status == "incomplete":
+            if desc is None or desc.job_id != job_id or desc.status in ("incomplete", "zero"):
                 continue
             try:
                 regenerate(db, desc, user_id, ai_client)
@@ -532,7 +533,7 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
             # Leading, so an engineer's figure wins over the one in the BOQ. Local to this
             # parse: the workbook's description is never changed.
             line.row.description = f"{note.strip()} {line.row.text}"
-    ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw, cfg.get("zero_quantity", "review"))
+    ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw)
     if not ok.eligible:  # the BOQ is the same file, so this only guards against a changed rule
         raise ValueError(ok.reason)
     result = engine.match_line(line)
@@ -596,7 +597,7 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
                 "context": " > ".join(d.context), "cost_sheet_type": d.cost_sheet_type, "status": d.status, "gap": gap}
 
     for d in descs:
-        if d.status == "incomplete":  # no unit or quantity: never gets components
+        if d.status in ("incomplete", "zero"):  # no (or a zero) unit or quantity: never gets components
             unmatched_rows.append(gap_row(d, d.skip_reason))
             continue
         for m in d.mappings:
@@ -613,14 +614,15 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
         gaps = list(d.unmatched)
         if d.flagged:
             gaps.append(f"Flagged for manual review: {d.flag_note}".rstrip(": "))
-        if d.status not in ("skipped", "mapped", "incomplete") and not d.mappings and not gaps:
+        if d.status not in ("skipped", "mapped", "incomplete", "zero") and not d.mappings and not gaps:
             gaps.append("No components selected")
         unmatched_rows.extend(gap_row(d, gap) for gap in gaps)
 
     summary = {
         "descriptions_identified": len(descs),
-        "descriptions_processed": sum(d.status not in ("skipped", "mapped", "incomplete") for d in descs),
+        "descriptions_processed": sum(d.status not in ("skipped", "mapped", "incomplete", "zero") for d in descs),
         "descriptions_skipped_unit_qty": sum(d.status == "incomplete" for d in descs),
+        "descriptions_skipped_zero": sum(d.status == "zero" for d in descs),
         "descriptions_skipped": sum(d.status == "skipped" for d in descs),
         "descriptions_preserved": sum(d.status == "mapped" for d in descs),
         "descriptions_scope_review": sum(d.status == "scope_review" for d in descs),

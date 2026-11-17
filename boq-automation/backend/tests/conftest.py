@@ -7,7 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SAMPLE = ROOT.parent / "sample_data"
+# The sample workbooks are not kept in the repository; point BOQ_SAMPLE_DIR at a copy of them.
+SAMPLE = Path(os.environ.get("BOQ_SAMPLE_DIR") or ROOT.parent / "sample_data")
 
 _tmp = tempfile.mkdtemp(prefix="boqtest")
 # Never read the real backend/.env in tests: it can hold live keys, and it outranks these variables.

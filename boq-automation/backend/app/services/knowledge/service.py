@@ -167,7 +167,7 @@ def _ingest(db, h: HistoricalBOQ) -> None:
                "repaired": found.repaired, "orphan_components": found.orphans, "extracted_at": now().isoformat()}
     h.fingerprint = fingerprint
     h.parents_count = h.components_count = 0
-    h.highside_supply_count = h.highside_installation_count = h.out_of_scope_count = 0
+    _zero_counts(h)
     if not found.parents:
         h.status = "no_mappings"
         h.error = _no_mapping_reason(found)
@@ -218,10 +218,8 @@ def _ingest(db, h: HistoricalBOQ) -> None:
         db.add(kp)
 
     h.parents_count = parents_in_scope
-    h.highside_supply_count = by_type.get("Highside Supply", 0)
-    h.highside_installation_count = by_type.get("Highside Installation", 0)
-    h.components_count = h.highside_supply_count + h.highside_installation_count
-    # Partial = information that should have been learned could not be: a Highside component
+    _set_type_counts(h, by_type)
+    # Partial = information that should have been learned could not be: an in-scope component
     # row with no parent description, or a worksheet that could not be read at all.
     partial, notes = [], []
     lost_in_scope = []
@@ -231,16 +229,16 @@ def _ingest(db, h: HistoricalBOQ) -> None:
             lost_in_scope.append(o)
     if lost_in_scope:
         rows = ", ".join(f"{o['sheet']}!{o['row']} ({o['item_no']})" for o in lost_in_scope[:5])
-        partial.append(f"{len(lost_in_scope)} Highside component row(s) sit under no BOQ description and could not "
+        partial.append(f"{len(lost_in_scope)} in-scope component row(s) sit under no BOQ description and could not "
                        f"be learned: {rows}")
     if found.orphans > len(lost_in_scope):
-        notes.append(f"{found.orphans - len(lost_in_scope)} out-of-scope component row(s) (overheads, Lowside) sit "
-                     "directly under a section; not needed for Highside knowledge")
+        notes.append(f"{found.orphans - len(lost_in_scope)} out-of-scope component row(s) (overheads and other "
+                     "types) sit directly under a section; not needed as knowledge")
     unread = [s["name"] for s in found.sheets if s["note"].startswith("Worksheet could not be read")]
     if unread:
         partial.append(f"Worksheet(s) could not be read: {', '.join(unread)}")
     if unknown_in_scope:
-        notes.append(f"{unknown_in_scope} Highside component(s) use Item Numbers that are not in the current Item "
+        notes.append(f"{unknown_in_scope} in-scope component(s) use Item Numbers that are not in the current Item "
                      "Master (for example IN- installation codes); they are stored for traceability but cannot be "
                      "suggested until the Item Master contains them")
     summary.update(by_cost_sheet_type=by_type, not_in_item_master=unknown_in_scope,
@@ -251,12 +249,86 @@ def _ingest(db, h: HistoricalBOQ) -> None:
     h.summary = summary
     if not parents_in_scope:
         h.status = "no_mappings"
-        h.error = (f"{len(found.parents)} parent descriptions with {h.out_of_scope_count} components were read, but "
-                   "none of the components is Highside Supply or Highside Installation. They are kept only to "
-                   "stop those items being suggested as Highside; nothing was added to the Highside knowledge.")
+        h.error = _out_of_scope_reason(len(found.parents), h.out_of_scope_count, enabled)
         return
     h.status = "partial" if partial else "ingested"
     h.error = "; ".join(partial) if partial else None
+
+
+def _zero_counts(h: HistoricalBOQ) -> None:
+    h.parents_count = h.components_count = h.out_of_scope_count = 0
+    h.highside_supply_count = h.highside_installation_count = 0
+    h.lowside_supply_count = h.lowside_installation_count = 0
+
+
+def _set_type_counts(h: HistoricalBOQ, by_type: dict[str, int]) -> None:
+    h.highside_supply_count = by_type.get("Highside Supply", 0)
+    h.highside_installation_count = by_type.get("Highside Installation", 0)
+    h.lowside_supply_count = by_type.get("Lowside Supply", 0)
+    h.lowside_installation_count = by_type.get("Lowside Installation", 0)
+    h.components_count = sum(by_type.values())
+
+
+def _out_of_scope_reason(parents: int, components: int, enabled: list[str]) -> str:
+    return (f"{parents} parent descriptions with {components} components were read, but none of the components is "
+            f"of an enabled Cost Sheet Type ({', '.join(enabled)}). They are kept, so they still count as evidence "
+            "against suggesting those items, and are used automatically if their type is enabled later.")
+
+
+def rescope(db) -> dict:
+    """Re-label stored knowledge against the Cost Sheet Types enabled now.
+
+    Which mappings are "in scope" was decided when each file was ingested. Enabling another
+    type (ENABLED_COST_SHEET_TYPES) is a configuration change: this re-applies the same rule
+    (_resolve) to what is already stored, so for example Lowside-only BOQs ingested while only
+    Highside was enabled become knowledge without reading any file again. The extracted
+    mappings themselves are never changed. Idempotent; run at every start."""
+    enabled = get_settings().enabled_types
+    files = db.scalars(select(HistoricalBOQ).where(HistoricalBOQ.status.in_(STORED + ("no_mappings",)))).all()
+    changed_files = changed_rows = 0
+    for h in files:
+        parents = db.scalars(select(KnowledgeParent).where(KnowledgeParent.historical_id == h.id)
+                             .options(selectinload(KnowledgeParent.components))).all()
+        if not parents:
+            continue  # nothing was extracted (an unreadable or client BOQ); nothing to re-label
+        by_type: dict[str, int] = {}
+        out = in_parents = 0
+        for p in parents:
+            any_in = False
+            for c in p.components:
+                in_scope = _resolve(c.cost_sheet_type, c.master_cost_sheet_type, enabled)[2]
+                if c.in_scope != in_scope:
+                    c.in_scope = in_scope
+                    changed_rows += 1
+                if in_scope:
+                    by_type[c.resolved_cost_sheet_type] = by_type.get(c.resolved_cost_sheet_type, 0) + 1
+                else:
+                    out += 1
+                any_in |= in_scope
+            if p.in_scope != any_in:
+                p.in_scope = any_in
+                changed_rows += 1
+            in_parents += any_in
+        before = (h.status, h.parents_count, h.components_count, h.out_of_scope_count, h.lowside_supply_count,
+                  h.lowside_installation_count, h.highside_supply_count, h.highside_installation_count)
+        h.parents_count, h.out_of_scope_count = in_parents, out
+        _set_type_counts(h, by_type)
+        partial = (h.summary or {}).get("partial_reasons") or []
+        if in_parents and h.status == "no_mappings":
+            h.status = "partial" if partial else "ingested"
+            h.error = "; ".join(partial) if partial else None
+        elif not in_parents and h.status in STORED:
+            h.status, h.error = "no_mappings", _out_of_scope_reason(len(parents), out, enabled)
+        after = (h.status, h.parents_count, h.components_count, h.out_of_scope_count, h.lowside_supply_count,
+                 h.lowside_installation_count, h.highside_supply_count, h.highside_installation_count)
+        changed_files += before != after
+    db.commit()
+    if changed_files or changed_rows:
+        cache.bump(historical=True)
+        global _hist_parents
+        _hist_parents = None
+        log.info("Knowledge re-labelled for %s: %d files, %d rows changed", ", ".join(enabled), changed_files, changed_rows)
+    return {"enabled": enabled, "files_changed": changed_files, "rows_changed": changed_rows}
 
 
 def _no_mapping_reason(found) -> str:
@@ -674,6 +746,9 @@ def stats(db) -> dict:
         "historical_parents": hist_parents,
         "highside_supply": by_type.get("Highside Supply", 0),
         "highside_installation": by_type.get("Highside Installation", 0),
+        "lowside_supply": by_type.get("Lowside Supply", 0),
+        "lowside_installation": by_type.get("Lowside Installation", 0),
+        "by_cost_sheet_type": by_type, "enabled_types": get_settings().enabled_types,
         "historical_components": sum(by_type.values()),
         "feedback_parents": fb_parents, "feedback_components": fb_comps,
         "distinct_items": distinct, "items_reclassified_vs_master": reclassified,

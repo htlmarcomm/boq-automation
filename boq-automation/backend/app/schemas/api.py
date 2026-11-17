@@ -37,8 +37,8 @@ class JobCreate(BaseModel):
     suggest_inferred: bool = True
     manual_low_confidence: bool = True
     reprocess_mapped: bool = False
-    # A quantity of 0: "review" maps the line and flags every suggestion; "skip" leaves it unmapped.
-    zero_quantity: Literal["review", "skip"] = "review"
+    # Accepted for older clients and ignored: a zero quantity or unit is always skipped.
+    zero_quantity: Literal["review", "skip"] = "skip"
     # On a revised BOQ, keep unchanged lines' components and decisions from the previous version.
     carry_over: bool = True
 
@@ -148,6 +148,8 @@ class HistoricalOut(ORM):
     components_count: int
     highside_supply_count: int = 0
     highside_installation_count: int = 0
+    lowside_supply_count: int = 0
+    lowside_installation_count: int = 0
     out_of_scope_count: int = 0
     summary: dict
     origin: str = "upload"

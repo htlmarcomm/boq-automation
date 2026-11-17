@@ -25,6 +25,10 @@ jobs.recover_interrupted()
 # Uploads made before projects existed each become a project (only new columns are filled in).
 with SessionLocal() as db:
     projects.backfill(db)
+# Stored knowledge follows ENABLED_COST_SHEET_TYPES: enabling Lowside makes the Lowside mappings
+# already extracted from verified BOQs usable at once (no file is read again).
+with SessionLocal() as db:
+    knowledge.rescope(db)
 # Historical BOQs queued or mid-way when the server stopped are picked up again.
 knowledge.resume_pending()
 

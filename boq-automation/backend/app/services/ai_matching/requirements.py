@@ -18,14 +18,16 @@ CLAUSE_RE = re.compile(
     r"|(?<![\d.])\s\+\s(?![\d.])|;")
 INCLUDED_RE = re.compile(r"([A-Z][A-Z ]{2,40}?)\s+INCLUDED\b")
 SUPPLY_RE = re.compile(r"\bSUPPLY(ING)?\b|\bPROVIDING\b|\bFURNISHING\b|\bPROCUREMENT\b")
-INSTALL_RE = re.compile(r"\bINSTALLATION\b")
+# "Providing and fixing", "laying", "erection": how Indian BOQs often say installation.
+INSTALL_RE = re.compile(r"\bINSTALL(?:ATION|ING|ED)?\b|\bFIXING\b|\bLAYING\b|\bERECT(?:ION|ING)\b")
 # Clause wording that describes workmanship, not a selectable component.
 PROCESS_RE = re.compile(
     r"\b(CLAMPS?|SUPPORTS?|HANGERS?|PAINT|PRIMER|COATS?|TESTING|VACCUM\w*|VACUUM\w*|CHARGING|WORKS?|"
     r"LABOU?RS?|HELP|ETC|ACCESSORIES|HARDWARE|CONSUMABLES?)\b")
 # "...shall be properly clamped along with refrigerant piping": a fixing reference, not a component.
 FIXING_BEFORE_RE = re.compile(r"\b(CLAMP\w*|SUPPORT\w*|FIXED|ROUTED|LAID|RUN|TIED|SECURED|ALIGNED)\W*$")
-ACTIVITY_WORDS = re.compile(r"\b(SUPPLY(ING)?|INSTALLATION|TESTING|COMMISSIONING|PROVIDING|FURNISHING|OF|AND)\b|&")
+ACTIVITY_WORDS = re.compile(r"\b(SUPPLY(ING)?|INSTALL(ATION|ING|ED)?|FIXING|LAYING|ERECT(ION|ING)|TESTING|COMMISSIONING"
+                            r"|PROVIDING|FURNISHING|OF|AND)\b|&")
 WITHOUT_RE = re.compile(r"\bWITHOUT\b.*?(?=\s-\s|-\s*\d|$)")
 # Scope the line itself excludes: "installation of client supplied units", "supply only".
 _BY_OTHERS = r"BY (?:THE )?(?:CLIENT|OWNER|OTHERS?|EMPLOYER|CUSTOMER|MAIN CONTRACTOR)"
@@ -164,8 +166,14 @@ def precedent_key(text: str, context: list[str]) -> str:
 
 
 def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]:
-    """Supply and/or installation, from the nearest text that says so. Scope the text excludes
-    ("supply by client", "installation by others", "supply only") is taken out."""
+    """Supply and/or installation. A line that states its own Cost Sheet Type (a Sales BOM
+    parent row) needs that type's activity only: verified BOQs keep supply and installation on
+    separate rows, even when both rows are worded "supply and installation of ...". Otherwise
+    from the nearest text that says so, without scope the text excludes ("supply by client",
+    "installation by others", "supply only")."""
+    stated = REGISTRY.get(cost_sheet_type)
+    if stated is not None:
+        return [stated.activity]
     for text in [own, *context]:
         no_supply, no_install = bool(NO_SUPPLY_RE.search(text)), bool(NO_INSTALL_RE.search(text))
         found = []

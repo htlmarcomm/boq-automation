@@ -178,14 +178,19 @@ def test_folder_scan_inventory_scope_dedup_and_change_detection(api, tmp_path):
     assert inv["client OC.xlsx"]["status"] == "no_mappings"
     hid = inv["A BOQ_IMPORT.xlsm"]["historical_id"]
     h = c.get(f"/api/historical/{hid}").json()
-    # Highside only: the ODU line is learned; the Lowside pipe and the overhead row are not.
+    # All four types enabled: the ODU line (Highside) and the pipe line (Lowside) are learned. The
+    # overhead row sits under a section, so it is reported as an orphan and never attached at all.
     assert h["status"] in ("ingested", "partial")
-    assert h["parents_count"] == 1 and h["components_count"] == 2 and h["out_of_scope_count"] >= 1
+    assert h["highside_supply_count"] + h["highside_installation_count"] == 2
+    assert h["lowside_supply_count"] + h["lowside_installation_count"] == 1
+    assert h["parents_count"] == 2 and h["out_of_scope_count"] == 0
     assert h["relative_path"].endswith("A BOQ_IMPORT.xlsm") and h["folder"] == str(Path("PGH 1") / "Project A")
-    maps = c.get(f"/api/historical/{hid}/mappings").json()["items"]
-    assert len(maps) == 1 and {x["resolved_cost_sheet_type"] for x in maps[0]["components"]} == \
+    maps = {m["description"]: m for m in c.get(f"/api/historical/{hid}/mappings").json()["items"]}
+    odu = maps["Supply of VRV outdoor unit 38 HP RXQ38BRY16"]
+    assert len(maps) == 2 and {x["resolved_cost_sheet_type"] for x in odu["components"]} == \
         {"Highside Supply", "Highside Installation"}
-    blank = next(x for x in maps[0]["components"] if x["item_no"] == "CO-21405")
+    assert {x["resolved_cost_sheet_type"] for x in maps["Copper refrigerant piping 22 mm"]["components"]} == {"Lowside Supply"}
+    blank = next(x for x in odu["components"] if x["item_no"] == "CO-21405")
     assert blank["type_source"] == "item_master" and blank["row_number"] == 6
     found = c.get("/api/knowledge/mappings", params={"item_no": "CO-16001"}).json()
     assert found["total"] >= 1 and found["items"][0]["source"]["relative_path"].endswith("A BOQ_IMPORT.xlsm")
@@ -204,7 +209,8 @@ def test_folder_scan_inventory_scope_dedup_and_change_detection(api, tmp_path):
     s3 = wait_scan(c, c.post("/api/historical/scans", json={"root_path": str(root)}).json()["id"])
     assert s3["changed_files"] == 1 and s3["to_process"] == 1
     maps = c.get(f"/api/historical/{hid}/mappings").json()["items"]
-    assert len(maps) == 1 and maps[0]["description"].endswith("(revised)")
+    descs = sorted(m["description"] for m in maps)
+    assert descs == ["Copper refrigerant piping 22 mm", "Supply of VRV outdoor unit 38 HP RXQ38BRY16 (revised)"]
     assert digest_tree(root) == after_edit  # scanning never writes to the source folder
     assert before.keys() == after_edit.keys()
 

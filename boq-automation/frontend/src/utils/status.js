@@ -3,6 +3,7 @@ export const live = (d) => d.mappings.filter((m) => m.status !== "incorrect");
 export function lineStatus(d) {
   if (d.status === "skipped") return "skipped";
   if (d.status === "incomplete") return "incomplete";
+  if (d.status === "zero") return "zero";
   if (d.status === "mapped") return "preserved";
   const ms = live(d);
   if (d.status === "scope_review" && !ms.length) return "scope_review";
@@ -17,9 +18,11 @@ export function componentStatus(m) {
   return m.status;
 }
 
-export const inScope = (d) => d.status !== "skipped" && d.status !== "mapped" && d.status !== "incomplete";
+export const inScope = (d) => !["skipped", "mapped", "incomplete", "zero"].includes(d.status);
 /** Skipped because its own unit or quantity is missing or invalid: never gets components. */
 export const missingUnitQty = (d) => d.status === "incomplete";
+/** Skipped because its quantity or unit is 0: not mapped, not reviewed, not a failure. */
+export const zeroSkipped = (d) => d.status === "zero";
 
 export function approvalText(d) {
   const ms = live(d);

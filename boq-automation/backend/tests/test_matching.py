@@ -11,7 +11,9 @@ from app.services.ai_matching.engine import AI_UNAVAILABLE_FLAG, MatchConfig, Ma
 from app.services.ai_matching.requirements import build_requirement
 from app.services.item_master.normalize import canon, extract_attrs, extract_models
 
-TRUTH = json.loads((Path(__file__).resolve().parents[2] / "sample_data" / "ground_truth.json").read_text("utf-8"))
+from tests.conftest import SAMPLE  # noqa: E402
+
+TRUTH = json.loads((SAMPLE / "ground_truth.json").read_text("utf-8"))
 
 
 def selected(engine, line):
@@ -30,10 +32,28 @@ def test_supply_only_selection_searches_supply_only(indexes, line):
     assert r.selections and all(s.component.cost_sheet_type == "Highside Supply" for s in r.selections)
 
 
+def untyped(l):
+    """The same line as a client BOQ would give it: no Cost Sheet Type of its own."""
+    import copy
+    c = copy.deepcopy(l)
+    c.row.cost_sheet_type = ""
+    return c
+
+
 def test_installation_only_selection(indexes, line):
     e = MatchingEngine(indexes, MatchConfig(["Highside Installation"]))
-    r = e.match_line(line("1.5.1"))
+    r = e.match_line(untyped(line("1.5.1")))
     assert [s.component.item_no for s in r.selections] == ["CO-11786"]
+
+
+def test_typed_row_gets_its_own_type_only(indexes, line):
+    """A Sales BOM row worded "Supply & Installation" but typed Highside Supply: verified BOQs
+    give such a row Highside Supply components only (the installation is its own row)."""
+    l = line("1.5.1")
+    assert l.row.cost_sheet_type == "Highside Supply"
+    assert not MatchingEngine(indexes, MatchConfig(["Highside Installation"])).match_line(l).in_scope
+    r = MatchingEngine(indexes, MatchConfig(["Highside Supply", "Highside Installation"])).match_line(l)
+    assert {s.component.cost_sheet_type for s in r.selections} == {"Highside Supply"}
 
 
 def test_supply_line_skipped_when_only_installation_selected(indexes, line):
@@ -82,7 +102,7 @@ def test_single_component_line_gets_one(engine, line):
 
 
 def test_combined_scope_selects_supply_and_installation(engine, line):
-    r = engine.match_line(line("1.5.2"))
+    r = engine.match_line(untyped(line("1.5.2")))
     assert {s.component.cost_sheet_type for s in r.selections} == {"Highside Supply", "Highside Installation"}
 
 
@@ -157,7 +177,8 @@ def test_section_context_supplies_the_subject(line):
 def test_spec_row_inherits_from_section(line):
     req = build_requirement(line("1.9.1"))
     assert 40.0 in req.attrs.sizes and "PVC" in req.attrs.materials
-    assert set(req.activities) == {"supply", "installation"}
+    assert req.activities == ["supply"]  # typed Lowside Supply: its own type decides
+    assert set(build_requirement(untyped(line("1.9.1"))).activities) == {"supply", "installation"}
     assert any("Insulation" in a.title() for a in req.additional)
 
 

@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     embedding_backend: str = "lsa"  # lsa | sentence-transformers
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
-    enabled_cost_sheet_types: str = "Highside Supply,Highside Installation"
+    enabled_cost_sheet_types: str = "Highside Supply,Highside Installation,Lowside Supply,Lowside Installation"
     cors_origins: str = "http://localhost:5173"
 
     default_confidence_threshold: int = 75

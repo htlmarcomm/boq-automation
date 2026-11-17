@@ -3,6 +3,8 @@ import {
   AlertTriangle, BookOpenCheck, ChevronRight, Eye, FileUp, FolderSearch, ListTree, RefreshCw, RotateCcw, Search, Trash2,
 } from "lucide-react";
 import { api, errorText } from "../services/api";
+
+const TYPES = ["Highside Supply", "Highside Installation", "Lowside Supply", "Lowside Installation"];
 import { useFeedback } from "../components/feedback";
 import {
   dateText, Disclosure, Drawer, Empty, ErrorNote, FileDrop, Guide, Menu, MetricStrip, PageHeader, Progress, Segmented,
@@ -21,7 +23,7 @@ function TypeLine({ c }) {
       {c.row_number ? ` · row ${c.row_number}` : ""}
       {c.type_source === "item_master" && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">Blank in BOQ – Item Master type</span>}
       {differs && <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800">Item Master: {c.master_cost_sheet_type}</span>}
-      {!c.in_scope && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-500">Outside Highside scope</span>}
+      {!c.in_scope && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-500">Outside the enabled types</span>}
       {!c.in_master && <span className="ml-1.5 rounded bg-rose-50 px-1.5 py-0.5 font-medium text-rose-700">Not in the Item Master</span>}
     </span>
   );
@@ -86,7 +88,7 @@ function Fact({ label, value, tone }) {
 function Mappings({ h, onClose }) {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(0);
-  const [scope, setScope] = useState("highside");
+  const [scope, setScope] = useState("enabled");
   const [data, setData] = useState(null);
   const [open, toggle] = useToggleSet();
   const [error, setError] = useState(null);
@@ -101,7 +103,7 @@ function Mappings({ h, onClose }) {
 
   const s = h.summary ?? {};
   return (
-    <Drawer title={h.filename} subtitle={`${h.parents_count} Highside descriptions · ${h.highside_supply_count} supply · ${h.highside_installation_count} installation`} onClose={onClose}>
+    <Drawer title={h.filename} subtitle={`${h.parents_count} descriptions · Highside ${h.highside_supply_count} supply, ${h.highside_installation_count} installation · Lowside ${h.lowside_supply_count ?? 0} supply, ${h.lowside_installation_count ?? 0} installation`} onClose={onClose}>
       <ErrorNote text={error} />
       <div className="mb-4 space-y-1 text-sm">
         <div className="flex items-center gap-2"><Status status={h.status} />{h.attempts > 1 && <span className="text-xs text-slate-400">attempt {h.attempts}</span>}</div>
@@ -114,7 +116,7 @@ function Mappings({ h, onClose }) {
       <div className="mb-5 grid gap-3 text-sm sm:grid-cols-3">
         <Fact label="Reclassified vs master" value={s.classification_differs_from_master ?? 0} />
         <Fact label="Not in Item Master" value={s.not_in_item_master ?? 0} tone={s.not_in_item_master ? "text-amber-700" : ""} />
-        <Fact label="Outside Highside scope" value={h.out_of_scope_count ?? 0} />
+        <Fact label="Outside the enabled types" value={h.out_of_scope_count ?? 0} />
       </div>
       {(s.sheets ?? []).length > 0 && (
         <div className="mb-5"><Disclosure title="Worksheets read">
@@ -130,7 +132,7 @@ function Mappings({ h, onClose }) {
       )}
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <Segmented value={scope} onChange={(v) => { setScope(v); setPage(0); }} options={[
-          { value: "highside", label: "Highside mappings" }, { value: "all", label: "All read" }]} />
+          { value: "enabled", label: "Mappings in scope" }, { value: "all", label: "All read" }]} />
         <div className="relative min-w-0 flex-1">
           <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
           <input className="input pl-9" placeholder="Search descriptions" aria-label="Search descriptions" value={q}
@@ -226,7 +228,7 @@ function FolderScan({ latest, onStarted }) {
           {latest.to_process > 0 && <Progress value={(latest.processed / latest.to_process) * 100} tone={latest.status === "completed" ? "good" : "brand"} />}
           <div className="mt-1.5 text-xs text-slate-500">
             {latest.folders_scanned} folders · {latest.files_discovered} files · {latest.processed}/{latest.to_process} processed
-            {latest.new_highside_mappings != null ? ` · ${latest.new_highside_mappings} new Highside mappings` : ""}
+            {latest.new_highside_mappings != null ? ` · ${latest.new_highside_mappings} new mappings` : ""}
             {latest.finished_at ? ` · finished ${dateText(latest.finished_at)}` : ""}
           </div>
         </div>
@@ -259,7 +261,7 @@ function MappingSearch() {
         <input className="input sm:w-40" placeholder="Item No." aria-label="Item number" value={itemNo}
           onChange={(e) => { setItemNo(e.target.value); setPage(0); }} />
         <select className="input sm:w-52" aria-label="Cost Sheet Type" value={type} onChange={(e) => { setType(e.target.value); setPage(0); }}>
-          <option value="">Both Highside types</option><option>Highside Supply</option><option>Highside Installation</option>
+          <option value="">All Cost Sheet Types</option>{TYPES.map((t) => <option key={t}>{t}</option>)}
         </select>
       </div>
       {!data ? <Spinner /> : data.items.length === 0 ? <p className="text-sm text-slate-500">No stored mapping matches.</p>
@@ -305,7 +307,7 @@ function TryIt() {
 
 const FILTERS = [
   ["", "All"], ["ingested", "Ingested"], ["partial", "Partial"], ["pending", "Processing"], ["failed", "Failed"],
-  ["no_mappings", "No Highside mappings"], ["duplicate", "Duplicates"], ["changed", "Changed"],
+  ["no_mappings", "No mappings in scope"], ["duplicate", "Duplicates"], ["changed", "Changed"],
 ];
 
 export default function KnowledgePage() {
@@ -359,7 +361,7 @@ export default function KnowledgePage() {
 
   async function remove(h) {
     if (!(await confirm({ title: "Remove from the knowledge base?", action: "Remove", danger: true,
-      text: <>“{h.filename}” and the {h.components_count} Highside mappings learned from it will no longer be used for future mapping. The original file{h.source_path ? " in its folder" : ""} is not touched; completed runs keep their results.</> }))) return;
+      text: <>“{h.filename}” and the {h.components_count} mappings learned from it will no longer be used for future mapping. The original file{h.source_path ? " in its folder" : ""} is not touched; completed runs keep their results.</> }))) return;
     try { await api.deleteHistorical(h.id); notify(`${h.filename} removed`); load(); } catch (e) { notify(errorText(e), "error"); }
   }
 
@@ -378,12 +380,12 @@ export default function KnowledgePage() {
 
   return (
     <>
-      <PageHeader title="Knowledge base" subtitle="Completed, verified BOQs teach the engine which Highside components and Cost Sheet Types are used in practice."
+      <PageHeader title="Knowledge base" subtitle="Completed, verified BOQs teach the engine which components and Cost Sheet Types are used in practice."
         action={files?.length ? <>
           {st.failed > 0 && <button className="btn btn-secondary" onClick={() => act(api.retryFailedHistorical, "Failed files queued again")}><RotateCcw size={15} /> Retry failed ({st.failed})</button>}
           <button className="btn btn-secondary" onClick={() => act(api.reprocessAllHistorical, "All historical BOQs queued for reprocessing")}><RefreshCw size={15} /> Reprocess all</button>
         </> : null} />
-      <Guide id="knowledge">Ingest BOQs that were already mapped and checked: upload files one by one, or scan a whole folder. Each workbook is read in its own layout; parent descriptions with their Highside Supply and Highside Installation components are stored and indexed. Lowside and other components are only recorded as out of scope.
+      <Guide id="knowledge">Ingest BOQs that were already mapped and checked: upload files one by one, or scan a whole folder. Each workbook is read in its own layout; parent descriptions with their Highside and Lowside Supply and Installation components are stored and indexed. Overheads and other types are only recorded as out of scope.
         When a new BOQ is mapped, verified examples with the same technical specification take priority over the Item Master's own classification.</Guide>
       <ErrorNote text={error} />
 
@@ -396,11 +398,13 @@ export default function KnowledgePage() {
         { label: "Failed", value: st.failed ?? 0, tone: st.failed ? "bad" : undefined },
       ]} />
       <div className="mt-3"><MetricStrip items={[
-        { label: "Descriptions", value: stats?.historical_parents ?? 0, hint: "Historical BOQ descriptions with Highside components" },
-        { label: "HS Supply", value: stats?.highside_supply ?? 0, hint: "Component mappings stored" },
-        { label: "HS Install.", value: stats?.highside_installation ?? 0, hint: "Component mappings stored" },
-        { label: "Item Nos.", value: stats?.distinct_items ?? 0, hint: "Unique Item Numbers referenced by Highside mappings" },
-        { label: "New", value: stats?.new_mappings_7d ?? 0, hint: "Highside mappings added in the last 7 days" },
+        { label: "Descriptions", value: stats?.historical_parents ?? 0, hint: "Historical BOQ descriptions with components of an enabled type" },
+        { label: "Highside", value: (stats?.highside_supply ?? 0) + (stats?.highside_installation ?? 0),
+          hint: `Component mappings stored: ${stats?.highside_supply ?? 0} supply, ${stats?.highside_installation ?? 0} installation` },
+        { label: "Lowside", value: (stats?.lowside_supply ?? 0) + (stats?.lowside_installation ?? 0),
+          hint: `Component mappings stored: ${stats?.lowside_supply ?? 0} supply, ${stats?.lowside_installation ?? 0} installation` },
+        { label: "Item Nos.", value: stats?.distinct_items ?? 0, hint: "Unique Item Numbers referenced by stored mappings" },
+        { label: "New", value: stats?.new_mappings_7d ?? 0, hint: "Mappings added in the last 7 days" },
         { label: "Last ingestion", value: stats?.last_ingested_at ? new Date(stats.last_ingested_at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "—",
           hint: stats?.last_ingested_at ? `Last successful ingestion: ${dateText(stats.last_ingested_at)}` : undefined },
       ]} /></div>
@@ -433,7 +437,7 @@ export default function KnowledgePage() {
           <table className="w-full">
             <thead className="table-head border-b border-slate-200 bg-slate-50/70">
               <tr><th>File</th><th className="hidden !text-right lg:table-cell">Descriptions</th>
-                <th className="hidden !text-right xl:table-cell">HS Supply</th><th className="hidden !text-right xl:table-cell">HS Install.</th>
+                <th className="hidden !text-right xl:table-cell">Highside</th><th className="hidden !text-right xl:table-cell">Lowside</th>
                 <th>Status</th><th className="hidden 2xl:table-cell">Processed</th><th /></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -446,8 +450,8 @@ export default function KnowledgePage() {
                     {h.error && <div className={`mt-0.5 flex gap-1.5 text-xs ${h.status === "failed" ? "text-rose-700" : "text-slate-500"}`}><AlertTriangle size={13} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{h.error}</span></div>}
                   </td>
                   <td className="hidden w-28 text-right tabular-nums text-slate-700 lg:table-cell">{h.parents_count}</td>
-                  <td className="hidden w-24 text-right tabular-nums text-slate-700 xl:table-cell">{h.highside_supply_count}</td>
-                  <td className="hidden w-24 text-right tabular-nums text-slate-700 xl:table-cell">{h.highside_installation_count}</td>
+                  <td className="hidden w-24 text-right tabular-nums text-slate-700 xl:table-cell">{h.highside_supply_count + h.highside_installation_count}</td>
+                  <td className="hidden w-24 text-right tabular-nums text-slate-700 xl:table-cell">{(h.lowside_supply_count ?? 0) + (h.lowside_installation_count ?? 0)}</td>
                   <td className="w-44"><Status status={h.status} /></td>
                   <td className="hidden w-44 whitespace-nowrap text-slate-500 2xl:table-cell">{h.processed_at ? dateText(h.processed_at) : "—"}</td>
                   <td className="w-12 text-right">

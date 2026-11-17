@@ -122,12 +122,23 @@ def verify_export(source: str | Path, output: str | Path, sheet: str, info: dict
             got = col(r, name)
             if got != want:
                 errors.append(f"{e['unique_no']}: {name} is {got!r}, expected {want!r}")
+        if not _same_number(col(r, "Billable Qty"), e["qty"]):
+            errors.append(f"{e['unique_no']}: Billable Qty is {col(r, 'Billable Qty')!r}, "
+                          f"expected the parent item's {e['qty']!r}")
         if (e["parent_no"], e["item_no"]) in pairs:
             errors.append(f"Duplicate {e['item_no']} under {e['parent_no']}")
         pairs.add((e["parent_no"], e["item_no"]))
     checks["imported_rows_verified"] = len(info["expected"])
     _verify_placement(source, output, sheet, info, errors, checks)
     return {"ok": not errors, "checks": checks, "errors": errors}
+
+
+def _same_number(cell, want) -> bool:
+    """A cell holds exactly this number (a number, or text of one such as "16.00")."""
+    try:
+        return float(str(cell).replace(",", "")) == float(want)
+    except (TypeError, ValueError):
+        return False
 
 
 def _verify_generic(source, output, sheet: str, info: dict, item_master: dict, errors: list, checks: dict) -> None:
@@ -167,6 +178,18 @@ def _verify_generic(source, output, sheet: str, info: dict, item_master: dict, e
                                  ("cost_sheet_type", "Cost Sheet Type", e["cost_sheet_type"])):
             if got(key) != want:
                 errors.append(f"Row {e['row']}: {label} is {got(key)!r}, expected {want!r}")
+        if "quantity" in col and e.get("quantity") is not None:
+            parent = b_rows.get(e["parent_row"], ())
+            parent_qty = parent[col["quantity"]] if len(parent) > col["quantity"] else None
+            got_qty = got("quantity")
+            if not _same_number(got_qty, e["quantity"]) or not _same_number(parent_qty, e["quantity"]):
+                errors.append(f"Row {e['row']}: quantity is {got_qty!r}, expected the parent item's {e['quantity']!r}")
+        if "unit" in col and e.get("unit"):
+            parent = b_rows.get(e["parent_row"], ())
+            parent_unit = parent[col["unit"]] if len(parent) > col["unit"] else None
+            got_unit = got("unit")
+            if str(got_unit or "").strip() != e["unit"] or str(parent_unit or "").strip() != e["unit"]:
+                errors.append(f"Row {e['row']}: unit is {got_unit!r}, expected the parent item's {e['unit']!r}")
         if (e["parent_row"], e["item_no"]) in seen:
             errors.append(f"Row {e['row']}: {e['item_no']} is listed twice under the same BOQ item")
         seen.add((e["parent_row"], e["item_no"]))

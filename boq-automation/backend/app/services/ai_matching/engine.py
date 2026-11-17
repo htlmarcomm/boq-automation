@@ -2,7 +2,7 @@
 import threading
 from dataclasses import dataclass, field
 
-from app.core.cost_sheets import REGISTRY, type_for
+from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.parser import SalesLine
 from app.services.item_master.normalize import canon, joined_models
 from app.services.item_master.processor import Component
@@ -21,12 +21,16 @@ MIN_SELECT_SCORE = 45  # below this a scope item is reported unmatched, not gues
 # The master has few installation items, so near-misses are common there; a gap is safer.
 MIN_INSTALL_SCORE = 60
 TIE_MARGIN = 3
-# A line the engine believes is Lowside (or other) scope is flagged, never given Highside items.
+# A line the engine believes belongs to a Cost Sheet Type this run does not map is flagged, never
+# given components of another type.
 OTHER_SCOPE_SHARE = 0.6  # of similar verified descriptions mapped only outside the enabled types
 OTHER_SCOPE_SCORE = 70  # best Item Master score outside the enabled types...
 OTHER_SCOPE_MARGIN = 15  # ...beating the best enabled-type score by this much
 COMPANION_SUPPORT = 0.5  # share of similar verified descriptions that must include an extra component
 COMPANION_LABEL = "Used with similar verified BOQs"
+# A separately named item of an untyped line may come from the other group (a unit and its copper
+# piping in one client line) only when it fits that group clearly better.
+CROSS_GROUP_MARGIN = 10
 SCOPE_REVIEW = "scope_review"
 
 
@@ -72,7 +76,7 @@ class LineResult:
     notes: list[str] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)
     engine: str = "rule"
-    scope_note: str = ""  # set when the line looks like Lowside or other unsupported scope
+    scope_note: str = ""  # set when the line looks like scope this run does not map
     evidence: object = None  # knowledge.index.LineEvidence
     history: list[dict] = field(default_factory=list)  # similar verified descriptions, for review
 
@@ -96,17 +100,14 @@ def line_scope(line: SalesLine, req: Requirement, selected: list[str]) -> tuple[
         if not targets:
             return [], f"Line scope ({', '.join(req.activities)}) has no selected Cost Sheet Type"
         return targets, ""
-    cst = REGISTRY.get(line.row.cost_sheet_type)
-    if cst is None or not any(REGISTRY[s].group == cst.group for s in selected if s in REGISTRY):
+    # A Sales BOM row states its own type, and verified BOQs give it components of that type only.
+    if line.row.cost_sheet_type not in REGISTRY or line.row.cost_sheet_type not in selected:
         return [], f"Cost Sheet Type '{line.row.cost_sheet_type}' is not selected"
-    targets = []
-    for activity in req.activities:
-        t = type_for(cst.group, activity)
-        if t in selected:
-            targets.append(t)
-    if not targets:
-        return [], f"Line scope ({', '.join(req.activities)}) has no selected Cost Sheet Type"
-    return targets, ""
+    return [line.row.cost_sheet_type], ""
+
+
+def _top(o: ScopeOutcome) -> float:
+    return max((x.score for x in o.candidates if not x.rejected), default=0)
 
 
 def _canonical_duplicate(scored: list[Scored]) -> tuple[list[Scored], dict[str, list[str]]]:
@@ -222,6 +223,7 @@ class MatchingEngine:
                             history=evidence.payload() if evidence is not None else [])
         groups = list(dict.fromkeys(REGISTRY[t].group for t in targets))
         best: tuple[float, str, list[ScopeOutcome]] | None = None
+        per_group: dict[str, list[ScopeOutcome]] = {}
         for group in groups:
             outs = []
             for item in req.scope_items:
@@ -231,12 +233,14 @@ class MatchingEngine:
                 if item.selection_type == "Inferred" and not self.config.suggest_inferred:
                     continue
                 outs.append(self._shortlist(item, req, target, precedent, evidence))
-            strength = sum(max((x.score for x in o.candidates if not x.rejected), default=0) for o in outs)
+            per_group[group] = outs
+            strength = sum(_top(o) for o in outs)
             if best is None or strength > best[0]:
                 best = (strength, group, outs)
-        outcomes = best[2] if best else []
+        outcomes = list(best[2]) if best else []
         if len(groups) > 1 and best:
             result.notes.append(f"This BOQ line has no Cost Sheet Type; {best[1]} items fitted it best.")
+            outcomes = self._mix_groups(outcomes, best[1], per_group, result)
 
         outcomes += self._companions(req, evidence, outcomes)
         self._note_blank_cost_sheet(req, result, outcomes)
@@ -255,7 +259,7 @@ class MatchingEngine:
         else:
             self._decide_with_rules(req, outcomes, result)
         if result.scope_note:
-            # Never put a Highside component on what looks like Lowside work: leave it to an engineer.
+            # Never put components of one type on work that looks like another: leave it to an engineer.
             if result.selections:
                 result.notes.append("Suggestions withheld for review: " + "; ".join(
                     f"{s.component.item_no} {s.component.item_brief}" for s in result.selections[:4]))
@@ -263,6 +267,28 @@ class MatchingEngine:
         validator.finalize_line(result, self.indexes, line, self.config.selected_types,
                                 self.config.knowledge, evidence)
         return result
+
+    @staticmethod
+    def _mix_groups(outcomes: list[ScopeOutcome], chosen: str, per_group: dict[str, list[ScopeOutcome]],
+                    result: LineResult) -> list[ScopeOutcome]:
+        """A separately named item ("... along with copper piping") is searched in every group the
+        run maps; it moves to another group only when it fits there clearly better. The line's
+        main item always stays in the group that fits the line as a whole."""
+        out = []
+        for o in outcomes:
+            if o.item.is_head or o.item.selection_type == "Inferred":
+                out.append(o)
+                continue
+            alt = max((a for g, outs in per_group.items() if g != chosen for a in outs if a.item is o.item),
+                      key=_top, default=None)
+            floor = MIN_INSTALL_SCORE if o.item.activity == "installation" else MIN_SELECT_SCORE
+            if alt is not None and _top(alt) >= floor and _top(alt) >= _top(o) + CROSS_GROUP_MARGIN:
+                result.notes.append(f"{o.item.label} fits {alt.target_type} better than {o.target_type}; "
+                                    "this line needs components of more than one group.")
+                out.append(alt)
+            else:
+                out.append(o)
+        return out
 
     def _companions(self, req: Requirement, evidence, outcomes: list[ScopeOutcome]) -> list[ScopeOutcome]:
         """Components that similar verified BOQs consistently include but no scope item asked for
@@ -295,7 +321,8 @@ class MatchingEngine:
             types = sorted({c.scope_type for p, _, _ in evidence.parents for c in p.components
                             if c.scope_type and c.scope_type not in self.config.selected_types})
             result.scope_note = (f"Similar verified BOQ descriptions were mapped to {', '.join(types) or 'other'} "
-                                 "components. This looks outside the automated Highside scope; review manually.")
+                                 f"components. This looks outside this run's Cost Sheet Types "
+                                 f"({', '.join(self.config.selected_types)}); review manually.")
             return
         others = [t for t in REGISTRY if t not in self.config.selected_types and t in self.indexes.by_type]
         heads = [i for i in req.scope_items if i.is_head]
@@ -315,8 +342,9 @@ class MatchingEngine:
                 and best_out.score >= best_in + OTHER_SCOPE_MARGIN:
             c = best_out.component
             result.scope_note = (f"The closest Item Master record is {c.cost_sheet_type}: {c.item_no} {c.item_brief} "
-                                 f"(score {best_out.score} against {best_in} for Highside items). This looks "
-                                 "outside the automated Highside scope; review manually.")
+                                 f"(score {best_out.score} against {best_in} for this run's types). This looks "
+                                 f"outside this run's Cost Sheet Types ({', '.join(self.config.selected_types)}); "
+                                 "review manually.")
 
     def _resolve_spaced_models(self, line: SalesLine, req: Requirement) -> None:
         """'FXAQ 32 ARV16' or 'FXAQ-32-ARV16' counts as a model only if the master has that model."""
@@ -411,14 +439,18 @@ class MatchingEngine:
                 allowed[s.component.item_no] = (s, o)
         payload = {"sales_line": line.row.text, "parent_sections": line.context,
                    "uom": line.row.uom, "quantity": line.row.billable_qty,
+                   "line_cost_sheet_type": line.row.cost_sheet_type or None,
+                   "selected_cost_sheet_types": self.config.selected_types,
                    "extracted_requirements": req.as_dict(), "suggest_inferred": self.config.suggest_inferred,
                    "historical_evidence": result.history, "rule_scope_concern": result.scope_note or None,
                    "shortlist": shortlist}
         answer = self._evaluate(payload)
-        if answer.scope_category in ("lowside", "other") and not result.scope_note:
+        groups = {REGISTRY[t].group.lower() for t in self.config.selected_types if t in REGISTRY}
+        if (answer.scope_category == "other" or (answer.scope_category in ("highside", "lowside")
+                                                  and answer.scope_category not in groups)) and not result.scope_note:
             why = f": {answer.review_reason}" if answer.review_reason else ""
-            result.scope_note = (f"The AI judged this line to be {answer.scope_category} scope{why}. "
-                                 "Not mapped automatically; review manually.")
+            result.scope_note = (f"The AI judged this line to be {answer.scope_category} scope{why}, which this run "
+                                 "does not map. Not mapped automatically; review manually.")
         req_extra = answer.requirements.model_dump()
         req.additional = list(dict.fromkeys(req.additional + req_extra.get("additional_requirements", [])))
         result.unmatched.extend(answer.unresolved)

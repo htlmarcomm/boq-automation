@@ -78,7 +78,9 @@ def test_model_clause_is_not_a_second_unit():
     ("SITC of hi-wall unit 1.5 TR", ["supply", "installation"]),
 ])
 def test_supply_and_installation_scope(text, activities):
-    assert build_requirement(make_line(text)).activities == activities
+    """Wording decides for a client line (no Cost Sheet Type); a typed Sales BOM row uses its type."""
+    assert build_requirement(make_line(text, cst="")).activities == activities
+    assert build_requirement(make_line(text, cst="Highside Installation")).activities == ["installation"]
 
 
 def test_scope_words_do_not_become_component_words():

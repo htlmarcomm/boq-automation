@@ -13,18 +13,18 @@ import {
   ClassSource, Confidence, COST_SHEET_TIP, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, Menu, Modal, PageHeader,
   Progress, Segmented, Spinner, Status,
 } from "../components/ui";
-import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty } from "../utils/status";
+import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, zeroSkipped } from "../utils/status";
 
 const EXTRA_FILTERS = [
-  { key: "supply", label: "Highside Supply items", test: (d) => live(d).some((m) => m.cost_sheet_type === "Highside Supply") },
-  { key: "install", label: "Highside Installation items", test: (d) => live(d).some((m) => m.cost_sheet_type === "Highside Installation") },
+  ...["Highside Supply", "Highside Installation", "Lowside Supply", "Lowside Installation"].map((t) => (
+    { key: t, label: `${t} items`, test: (d) => live(d).some((m) => m.cost_sheet_type === t) })),
   { key: "low", label: "Low confidence", test: (d, t) => live(d).some((m) => m.confidence < t) },
   { key: "inferred", label: "Inferred components", test: (d) => live(d).some((m) => m.selection_type === "Inferred") },
   { key: "flagged", label: "Flagged lines", test: (d) => d.flagged },
   { key: "history", label: "Backed by verified BOQs", test: (d) => live(d).some((m) => (m.evidence ?? []).length > 0) },
   { key: "reclassified", label: "Reclassified vs Item Master",
     test: (d) => live(d).some((m) => m.master_cost_sheet_type && m.master_cost_sheet_type !== m.cost_sheet_type) },
-  { key: "scope", label: "Possibly outside Highside scope", test: (d) => d.status === "scope_review" },
+  { key: "scope", label: "Possibly outside this run's scope", test: (d) => d.status === "scope_review" },
 ];
 
 /* ---------- historical evidence ---------- */
@@ -199,7 +199,7 @@ function Reclassify({ m, types, onSave, onClose }) {
           </label>
         ))}
       </fieldset>
-      <label className="block"><span className="label">Reason (optional)</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. used as highside in our projects" /></label>
+      <label className="block"><span className="label">Reason (optional)</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. used as Lowside Supply in our projects" /></label>
       <p className="mt-3 text-xs text-slate-500">The correction is approved, written on export, and remembered for similar lines in future runs. The Item Master itself is not changed.</p>
     </Modal>
   );
@@ -369,7 +369,7 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
           )}
           {ms.length === 0 ? (
             <p className="py-3 text-sm text-slate-500">{d.status === "scope_review"
-              ? "Nothing was added automatically. If this line is Highside work after all, add its components from the Item Master."
+              ? "Nothing was added automatically. If this line belongs to this run's Cost Sheet Types after all, add its components from the Item Master."
               : "No component selected. Add one from the Item Master, or regenerate after correcting the specification."}</p>
           ) : (
             <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -641,8 +641,12 @@ export default function ReviewPage() {
               <p className="mt-4 text-xs text-slate-500">{descs.filter(missingUnitQty).length} BOQ item{descs.filter(missingUnitQty).length > 1 ? "s were" : " was"} skipped
                 because the unit or quantity is missing; they get no components. <Link className="underline" to={to("/mapping")}>See them on the mapping page</Link>.</p>
             )}
-            {descs.length - scoped.length - descs.filter(missingUnitQty).length > 0 && (
-              <p className="mt-1 text-xs text-slate-400">{descs.length - scoped.length - descs.filter(missingUnitQty).length} other line(s) outside this run's scope or already mapped are left unchanged.</p>
+            {descs.some(zeroSkipped) && (
+              <p className="mt-1 text-xs text-slate-500">{descs.filter(zeroSkipped).length} item{descs.filter(zeroSkipped).length > 1 ? "s were" : " was"} skipped
+                because the quantity or unit is 0; no components are added to {descs.filter(zeroSkipped).length > 1 ? "them" : "it"}.</p>
+            )}
+            {descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length > 0 && (
+              <p className="mt-1 text-xs text-slate-400">{descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length} other line(s) outside this run's scope or already mapped are left unchanged.</p>
             )}
           </>
         )}

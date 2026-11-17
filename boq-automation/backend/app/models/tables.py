@@ -307,7 +307,7 @@ class HistoricalBOQ(Base):
     """A previously completed, verified BOQ used as reference knowledge (never mapped itself).
 
     status: queued (Pending) | processing | ingested (Successfully Ingested) | partial
-            (Partially Ingested) | no_mappings (readable, but no Highside mappings in it) |
+            (Partially Ingested) | no_mappings (readable, but no mappings of an enabled Cost Sheet Type) |
             failed | duplicate | changed (source file changed; waiting to be reprocessed)
     """
     __tablename__ = "historical_boqs"
@@ -320,8 +320,8 @@ class HistoricalBOQ(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued")
     error: Mapped[str | None] = mapped_column(Text)
     verified: Mapped[bool] = mapped_column(Boolean, default=True)
-    parents_count: Mapped[int] = mapped_column(Integer, default=0)  # parent descriptions with Highside components
-    components_count: Mapped[int] = mapped_column(Integer, default=0)  # Highside component mappings
+    parents_count: Mapped[int] = mapped_column(Integer, default=0)  # parents with components of an enabled type
+    components_count: Mapped[int] = mapped_column(Integer, default=0)  # component mappings of enabled types
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     # Where it came from: "upload" (Knowledge base page) or "folder" (folder scan).
     origin: Mapped[str] = mapped_column(String(20), default="upload")
@@ -333,7 +333,9 @@ class HistoricalBOQ(Base):
     duplicate_of: Mapped[int | None] = mapped_column(Integer)
     highside_supply_count: Mapped[int] = mapped_column(Integer, default=0)
     highside_installation_count: Mapped[int] = mapped_column(Integer, default=0)
-    out_of_scope_count: Mapped[int] = mapped_column(Integer, default=0)  # Lowside and other components seen
+    lowside_supply_count: Mapped[int] = mapped_column(Integer, default=0)
+    lowside_installation_count: Mapped[int] = mapped_column(Integer, default=0)
+    out_of_scope_count: Mapped[int] = mapped_column(Integer, default=0)  # components outside the enabled types
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -364,7 +366,7 @@ class KnowledgeParent(Base):
     quantity: Mapped[float] = mapped_column(Float, default=0)
     attrs: Mapped[dict] = mapped_column(JSON, default=dict)  # extracted technical attributes
     verified: Mapped[bool] = mapped_column(Boolean, default=True)
-    # True when at least one component is Highside Supply / Installation (the enabled scope).
+    # True when at least one component is of an enabled Cost Sheet Type (see knowledge.rescope).
     in_scope: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     method: Mapped[str] = mapped_column(String(20), default="")  # how parent and components were linked
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

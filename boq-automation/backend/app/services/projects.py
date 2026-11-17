@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 STATUSES = ("draft", "uploaded", "processing", "in_progress", "paused", "under_review", "approved", "completed", "failed")
 ACTIVE_JOB = ("queued", "running", "pausing")
-NOT_MAPPED = ("skipped", "mapped", "incomplete")  # lines that never get components from a run
+NOT_MAPPED = ("skipped", "mapped", "incomplete", "zero")  # lines that never get components from a run
 # Audit actions written by the system, not by a reviewer.
 SYSTEM_ACTIONS = ("carried_over",)
 

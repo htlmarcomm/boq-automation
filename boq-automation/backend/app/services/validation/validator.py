@@ -73,6 +73,12 @@ def finalize_line(result, indexes, line: SalesLine, selected_types: list[str], k
         s.flags = list(dict.fromkeys(s.flags + component_flags(master, selected_types)))
         if cls.conflict:
             s.flags.append(cls.note)
+        stated = line.row.cost_sheet_type
+        if stated in REGISTRY and master.cost_sheet_type != stated:
+            # Verified BOQs keep a row's components to the row's own type; a reclassified item
+            # under a row of another type needs a human decision.
+            s.flags.append(f"Recommended as {master.cost_sheet_type}, but this BOQ row is {stated}; "
+                           "confirm the item and its Cost Sheet Type")
         if master.cost <= 0:
             s.flags.append("Item Master cost is 0; Column N stays 0 until an estimator prices it")
         if line.row.uom and master.uom and master.uom.upper() != line.row.uom.upper():

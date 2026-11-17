@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # Secure cookies need HTTPS. Set true in production; false only for http://localhost.
     auth_cookie_secure: bool = False
     auth_cookie_samesite: str = "strict"
-    # Comma-separated email domains an account may use, e.g. "htlaircon.com". Empty = any.
+    # Comma-separated email domains an account may use, e.g. "yourcompany.com". Empty = any.
     allowed_email_domains: str = ""
     password_min_length: int = 10
     # Failed sign-ins allowed per account and per address within the window, then refused.

@@ -4,3 +4,6 @@ Kytes Projects/
 # Ignore Item Master Excel files
 ITEM MASTER Component - Cost Sheet Type Corrected.xlsx
 ITEM MASTER Component.xlsx
+
+# Excel lock files (created while a workbook is open)
+~$*

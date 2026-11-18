@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  AlertTriangle, ArrowRight, BookOpenCheck, Check, ChevronRight, ClipboardCheck, Eye, Flag, Pencil, Plus, RefreshCw, Replace,
-  Search, Tag, ThumbsDown, Trash2,
+  AlertTriangle, ArrowLeft, ArrowRight, BookOpenCheck, Check, ChevronRight, ClipboardCheck, Eye, Flag, Pencil, Plus, RefreshCw, Replace,
+  RotateCcw, Search, ShieldCheck, Tag, ThumbsDown, Trash2,
 } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
@@ -13,11 +13,13 @@ import {
   ClassSource, Confidence, COST_SHEET_TIP, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, Menu, Modal, PageHeader,
   Progress, Segmented, Spinner, Status,
 } from "../components/ui";
-import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, zeroSkipped } from "../utils/status";
+import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, needsReview, zeroSkipped } from "../utils/status";
 
 const EXTRA_FILTERS = [
   ...["Highside Supply", "Highside Installation", "Lowside Supply", "Lowside Installation"].map((t) => (
     { key: t, label: `${t} items`, test: (d) => live(d).some((m) => m.cost_sheet_type === t) })),
+  { key: "auto", label: "Auto-approved", test: (d) => live(d).some((m) => m.status === "approved" && m.approval === "auto") },
+  { key: "check", label: "Added, with notes to check", test: (d) => live(d).some((m) => m.approval === "auto" && (m.review_reasons ?? []).length > 0) },
   { key: "low", label: "Low confidence", test: (d, t) => live(d).some((m) => m.confidence < t) },
   { key: "inferred", label: "Inferred components", test: (d) => live(d).some((m) => m.selection_type === "Inferred") },
   { key: "flagged", label: "Flagged lines", test: (d) => d.flagged },
@@ -141,7 +143,25 @@ function ComponentDetails({ d, m, threshold, onClose }) {
         </Block>
         <Block title="Why this component">
           <p className="text-sm text-slate-700">{m.reason || "No reason recorded."}</p>
+          <p className="mt-2 text-xs text-slate-500">{m.approval === "auto" ? "Added automatically: it passed every technical check. Confirm, replace or remove it here."
+            : m.approval === "manual" ? "Approved by an engineer." : m.status === "approved" ? "Approved." : "Waiting for a decision."}</p>
         </Block>
+        {(m.review_reasons ?? []).length > 0 && m.approval !== "manual" && (
+          <Block title={m.status === "approved" ? "Worth checking" : "Why it needs review"}>
+            <ul className="space-y-1.5">{m.review_reasons.map((x) => <li key={x} className="flex gap-2 text-sm text-amber-800"><AlertTriangle size={15} className="mt-0.5 shrink-0" />{x}</li>)}</ul>
+          </Block>
+        )}
+        {(m.confidence_factors ?? []).length > 0 && (
+          <Block title="How the confidence was built">
+            <table className="w-full text-[13px]"><tbody className="divide-y divide-slate-100">
+              {m.confidence_factors.map((f) => (
+                <tr key={f.factor}><td className="py-1.5 pr-3 font-medium text-slate-800">{f.factor}</td>
+                  <td className="py-1.5 pr-3 text-slate-500">{f.detail}</td>
+                  <td className={`w-14 py-1.5 text-right tabular-nums ${f.points < 0 ? "text-rose-700" : "text-slate-700"}`}>{f.points > 0 ? "+" : ""}{f.points}</td></tr>
+              ))}
+            </tbody></table>
+          </Block>
+        )}
         <Block title="Verified examples supporting it">
           <Evidence items={m.evidence} empty="No verified BOQ or approved review used this component for a similar description." />
         </Block>
@@ -314,10 +334,14 @@ function EditSpecs({ d, onSave, onClose }) {
 
 /* ---------- one BOQ line ---------- */
 
-function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit, onReclass, onEditLine }) {
+function LineSection({ d, stage, open, onToggle, act, onDetails, onLine, onPick, onEdit, onReclass, onEditLine }) {
   const { confirm } = useFeedback();
   const canApprove = useAuth().can("mapping:approve");
-  const ms = live(d);
+  const every = live(d);
+  // The exceptions queue shows only what needs a decision; the final review shows everything.
+  const ms = stage === "queue" ? every.filter((m) => m.status !== "approved") : every;
+  const hiddenApproved = every.length - ms.length;
+  const autoCount = every.filter((m) => m.status === "approved" && m.approval === "auto").length;
   const rejected = d.mappings.filter((m) => m.status === "incorrect");
   const pending = ms.filter((m) => m.status === "pending").length;
   const attention = d.unmatched.length + d.notes.length;
@@ -393,19 +417,36 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
                           <span>{m.confidence}% · {engineName(m.source)}</span>
                           {(m.evidence ?? []).length > 0 && <span className="inline-flex items-center gap-1 text-sky-700"><BookOpenCheck size={12} /> {m.evidence.length} verified example{m.evidence.length > 1 ? "s" : ""}</span>}
                         </div>
+                        {(m.review_reasons ?? []).length > 0 && m.approval !== "manual" && (
+                          <div className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
+                            <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                            <span>{m.status === "approved" ? "Check: " : ""}{m.review_reasons[0]}{m.review_reasons.length > 1 ? ` (+${m.review_reasons.length - 1} more)` : ""}</span>
+                          </div>
+                        )}
+                        {m.excluded && (
+                          <div className="mt-1 flex items-start gap-1.5 text-xs font-medium text-rose-700" role="alert">
+                            <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                            <span>Excluded: {m.excluded}. It cannot be approved or exported. Replace or remove it.</span>
+                          </div>
+                        )}
                       </td>
                       <td className="hidden whitespace-nowrap font-mono text-xs text-slate-500 sm:table-cell">{m.item_no}</td>
                       <td className="hidden md:table-cell"><div className="whitespace-nowrap text-slate-700">{m.cost_sheet_type}</div><ClassSource m={m} /></td>
                       <td><Status status={componentStatus(m)} /></td>
                       <td>
                         <div className="flex items-center justify-end gap-1">
-                          {canApprove && m.status !== "approved" && (
+                          {canApprove && m.status !== "approved" && !m.excluded && (
                             <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approve(m.id), `Approved ${m.item_brief}`)}><Check size={14} /> Approve</button>
+                          )}
+                          {canApprove && m.status === "approved" && m.approval === "auto" && !m.excluded && stage === "final" && (
+                            <button className="btn btn-ghost btn-sm" title="Confirm this auto-approved component" onClick={() => act(() => api.approve(m.id), `Confirmed ${m.item_brief}`)}><ShieldCheck size={14} /> Confirm</button>
                           )}
                           <button className="btn btn-ghost btn-sm" onClick={() => onPick(m)}><Replace size={14} /> Replace</button>
                           <Menu items={[
                             { label: "View details", icon: <Eye size={15} />, onClick: () => onDetails(m) },
-                            { label: "Change Cost Sheet Type", icon: <Tag size={15} />, onClick: () => onReclass(m), hidden: !canApprove },
+                            { label: "Change Cost Sheet Type", icon: <Tag size={15} />, onClick: () => onReclass(m), hidden: !canApprove || Boolean(m.excluded) },
+                            { label: m.approval === "auto" ? "Undo auto-approval" : "Undo approval", icon: <RotateCcw size={15} />, hidden: !canApprove || m.status !== "approved",
+                              onClick: () => act(() => api.reopen(m.id), `${m.item_brief} sent back for review`) },
                             { label: "Mark as incorrect", icon: <ThumbsDown size={15} />, onClick: async () => {
                               if (await confirm({ title: "Mark as incorrect?", action: "Mark incorrect", danger: true,
                                 text: <>“{m.item_brief}” will be excluded from the export and not suggested for this line again.</> }))
@@ -425,6 +466,7 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
               </table>
             </div>
           )}
+          {hiddenApproved > 0 && <p className="mt-2 text-xs text-slate-500">{hiddenApproved} approved component{hiddenApproved > 1 ? "s" : ""} on this line {hiddenApproved > 1 ? "are" : "is"} not shown here; check {hiddenApproved > 1 ? "them" : "it"} in the final BOQ review.</p>}
           {rejected.length > 0 && <p className="mt-2 text-xs text-slate-400">{rejected.length} rejected component{rejected.length > 1 ? "s" : ""} hidden; they are excluded from the export.</p>}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -436,6 +478,7 @@ function LineSection({ d, open, onToggle, act, onDetails, onLine, onPick, onEdit
               </button>
             )}
             {canApprove && pending > 0 && <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approveAll(d.id), `Approved ${pending} component${pending > 1 ? "s" : ""}`)}><ClipboardCheck size={14} /> Approve all pending</button>}
+            {canApprove && stage === "final" && pending === 0 && autoCount > 0 && <button className="btn btn-secondary btn-sm" onClick={() => act(() => api.approveAll(d.id), "Line confirmed")}><ShieldCheck size={14} /> Confirm line</button>}
             <div className="ml-auto">
               <Menu label="Line actions" items={[
                 { label: "Line details", icon: <Eye size={15} />, onClick: onLine },
@@ -484,7 +527,7 @@ function EditLine({ d, onSave, onClose }) {
 }
 
 function RerunLines({ lines, onRun, onClose }) {
-  const needs = (d) => ["review", "unmatched", "scope_review"].includes(lineStatus(d));
+  const needs = (d) => ["review", "unmatched", "scope_review", "partial"].includes(lineStatus(d));
   const [picked, setPicked] = useState(() => new Set(lines.filter(needs).map((d) => d.id)));
   const toggle = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
   return (
@@ -529,6 +572,10 @@ export default function ReviewPage() {
   const [descs, setDescs] = useState(null);
   const [open, setOpen] = useState(new Set());
   const [view, setView] = useState("all");
+  const addAllRun = Boolean(jobs.find((j) => j.id === jobId)?.config.add_all_matches);
+  // A run that adds every match has no exceptions queue: the final review is the review.
+  const stage = addAllRun || params.get("stage") === "final" ? "final" : "queue";
+  const setStage = (s) => { const p = new URLSearchParams(params); if (s === "final") p.set("stage", "final"); else p.delete("stage"); setParams(p, { replace: true }); setView("all"); };
   const [extra, setExtra] = useState("");
   const [q, setQ] = useState("");
   const [error, setError] = useState(null);
@@ -566,28 +613,38 @@ export default function ReviewPage() {
   const scopedCount = scoped.length;
   const all = scoped.flatMap(live);
   const approved = all.filter((m) => m.status === "approved").length;
+  const autoApproved = all.filter((m) => m.status === "approved" && m.approval === "auto").length;
+  const queue = scoped.filter(needsReview);
+  const base = stage === "queue" ? queue : scoped;
   const byView = {
     all: () => true,
-    attention: (d) => ["review", "matched", "scope_review"].includes(lineStatus(d)),
+    attention: (d) => ["review", "matched", "scope_review", "partial"].includes(lineStatus(d)),
     approved: (d) => lineStatus(d) === "approved",
     unmatched: (d) => lineStatus(d) === "unmatched",
   };
   const extraTest = EXTRA_FILTERS.find((f) => f.key === extra)?.test;
   const needle = q.trim().toLowerCase();
-  const visible = scoped.filter((d) => byView[view](d) && (!extraTest || extraTest(d, threshold))
+  const visible = base.filter((d) => byView[view](d) && (!extraTest || extraTest(d, threshold))
     && (!needle || d.description.toLowerCase().includes(needle) || live(d).some((m) => `${m.item_brief} ${m.item_no}`.toLowerCase().includes(needle))));
   const toggle = (id) => setOpen((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   return (
     <>
-      <PageHeader eyebrow="Step 3" title="Review & approve" subtitle="Only approved components are written to the exported BOQ."
+      <PageHeader eyebrow={stage === "queue" ? "Step 3" : "Step 4"} title={stage === "queue" ? "Review exceptions" : "Final BOQ review"}
+        subtitle={stage === "queue" ? "Only components the engine could not approve on evidence are listed here."
+          : "Every mapped component, auto-approved or approved by hand. Only approved components are written to the exported BOQ."}
         action={<>
           <select className="input !w-auto text-[13px]" aria-label="Processing run" value={jobId ?? ""} onChange={(e) => { setJobId(Number(e.target.value)); setOpen(new Set()); }}>
             <option value="" disabled>Select a run</option>
             {jobs.map((j) => <option key={j.id} value={j.id}>Run #{j.id}{j.status !== "completed" ? ` (${j.status})` : ""}</option>)}
           </select>
           {job?.status === "completed" && scopedCount > 0 && <button className="btn btn-secondary" onClick={() => setRerunning(true)}><RefreshCw size={15} /> Re-run lines</button>}
-          <button className="btn btn-primary" disabled={!approved} onClick={() => navigate(to("/exports"))}>Export BOQ <ArrowRight size={15} /></button>
+          {stage === "queue"
+            ? <button className="btn btn-primary" disabled={!scopedCount} onClick={() => setStage("final")}>Final BOQ review <ArrowRight size={15} /></button>
+            : <>
+              {!addAllRun && <button className="btn btn-secondary" onClick={() => setStage("queue")}><ArrowLeft size={15} /> Exceptions</button>}
+              <button className="btn btn-primary" disabled={!approved} onClick={() => navigate(to("/exports"))}>Export BOQ <ArrowRight size={15} /></button>
+            </>}
         </>} />
       <ErrorNote text={error} />
 
@@ -597,13 +654,19 @@ export default function ReviewPage() {
           <Empty icon={<ClipboardCheck size={20} />} title="Nothing to review in this run" text="Every line was outside the selected scope or already mapped." />
         ) : (
           <>
-            <Guide id="review">Open a BOQ line to check the components that will be inserted below it. Approve the right ones, replace or remove the rest,
-              and correct a Cost Sheet Type where needed. Every decision is remembered and improves future runs.</Guide>
+            <Guide id="review">Components that passed every technical check with strong evidence are approved automatically. The exceptions queue lists
+              only what needs your decision: approve, replace, add, remove or correct the Cost Sheet Type. Then check the whole BOQ in the final review
+              before exporting. Every decision you make is remembered and improves future runs.</Guide>
+
+            {!addAllRun && <div className="mb-4"><Segmented value={stage} onChange={setStage} options={[
+              { value: "queue", label: "Exceptions queue", count: queue.length },
+              { value: "final", label: "Final BOQ review", count: scoped.length },
+            ]} /></div>}
 
             <div className="card mb-5 flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-4">
               <div className="min-w-[220px] flex-1">
                 <div className="mb-1.5 flex items-baseline justify-between text-sm">
-                  <span className="font-medium text-slate-900">{approved} of {all.length} components approved</span>
+                  <span className="font-medium text-slate-900">{approved} of {all.length} components approved{autoApproved ? ` (${autoApproved} automatically)` : ""}</span>
                   <span className="tabular-nums text-slate-400">{all.length ? Math.round((approved / all.length) * 100) : 0}%</span>
                 </div>
                 <Progress value={all.length ? (approved / all.length) * 100 : 0} tone="good" />
@@ -612,10 +675,10 @@ export default function ReviewPage() {
 
             <div className="mb-4 flex flex-wrap items-center gap-3">
               <Segmented value={view} onChange={setView} options={[
-                { value: "all", label: "All", count: scoped.length },
-                { value: "attention", label: "To review", count: scoped.filter(byView.attention).length },
-                { value: "approved", label: "Approved", count: scoped.filter(byView.approved).length },
-                { value: "unmatched", label: "Unmatched", count: scoped.filter(byView.unmatched).length },
+                { value: "all", label: "All", count: base.length },
+                { value: "attention", label: "To review", count: base.filter(byView.attention).length },
+                ...(stage === "final" ? [{ value: "approved", label: "Approved", count: base.filter(byView.approved).length }] : []),
+                { value: "unmatched", label: "Unmatched", count: base.filter(byView.unmatched).length },
               ]} />
               <select className="input !w-auto text-[13px]" aria-label="More filters" value={extra} onChange={(e) => setExtra(e.target.value)}>
                 <option value="">All components</option>
@@ -627,10 +690,13 @@ export default function ReviewPage() {
               </div>
             </div>
 
-            {visible.length === 0 ? <Empty title="No lines match" text="Try a different filter or search." /> : (
+            {visible.length === 0 ? (stage === "queue" && queue.length === 0
+              ? <Empty icon={<ShieldCheck size={20} />} title="No exceptions left" text="Every component is approved. Check the whole BOQ in the final review before exporting."
+                  action={<button className="btn btn-primary" onClick={() => setStage("final")}>Open final BOQ review</button>} />
+              : <Empty title="No lines match" text="Try a different filter or search." />) : (
               <div className="space-y-2.5">
                 {visible.map((d) => (
-                  <LineSection key={d.id} d={d} open={open.has(d.id)} onToggle={() => toggle(d.id)} act={act}
+                  <LineSection key={d.id} d={d} stage={stage} open={open.has(d.id)} onToggle={() => toggle(d.id)} act={act}
                     onDetails={(m) => setDetails({ d, m })} onLine={() => setLineInfo(d)}
                     onPick={(replacing) => setPicker({ d, replacing })} onEdit={() => setEditing(d)} onReclass={setReclassing}
                     onEditLine={() => setLineEdit(d)} />

@@ -239,7 +239,10 @@ def test_claude_selection_uses_master_values(indexes, line, monkeypatch):
     monkeypatch.setattr(claude_evaluator, "evaluate", fake)
     r = MatchingEngine(indexes, MatchConfig(["Highside Supply"], mode="claude")).match_line(line("1.1.2.1"))
     s = r.selections[0]
-    assert (s.component.cost_sheet_type, s.confidence, s.source) == ("Highside Supply", 91, "claude")
+    assert (s.component.cost_sheet_type, s.source) == ("Highside Supply", "claude")
+    # The AI's own percentage is recorded, but the confidence is built from the evidence.
+    assert s.ai_confidence == 91 and s.confidence == s.assessment.confidence
+    assert any(f["factor"] == "AI stated confidence" for f in s.assessment.factors)
     assert len(json.dumps(fake.payloads[0])) < 20000  # a shortlist, never the master
 
 

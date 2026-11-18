@@ -245,6 +245,11 @@ class ComponentMapping(Base):
     classification_source: Mapped[str] = mapped_column(String(20), default="item_master")  # historical feedback item_master manual
     classification_note: Mapped[str] = mapped_column(Text, default="")
     evidence: Mapped[list] = mapped_column(JSON, default=list)  # historical/feedback examples supporting it
+    # Who approved it: "auto" (evidence-based auto-approval, shown in the final review), "manual"
+    # (an engineer), "" (not approved). Only engineer decisions become learning feedback.
+    approval: Mapped[str] = mapped_column(String(20), default="")
+    confidence_factors: Mapped[list] = mapped_column(JSON, default=list)  # how the confidence was built
+    review_reasons: Mapped[list] = mapped_column(JSON, default=list)  # why it needs a human, if it does
     description: Mapped[BOQDescription] = relationship(back_populates="mappings")
 
 

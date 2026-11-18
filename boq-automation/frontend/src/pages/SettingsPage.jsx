@@ -11,6 +11,9 @@ export default function SettingsPage() {
       ["Search", options.embedding_backend === "lsa" ? "Offline embeddings over FAISS" : "Sentence Transformers over FAISS"],
       ["Default confidence threshold", `${options.defaults.confidence_threshold}%`],
       ["Alternatives kept per item", String(options.defaults.max_candidates)],
+      ["Auto-approval", options.defaults.auto_approve
+        ? `On: evidence-based confidence of ${options.defaults.auto_approve_threshold}% or more, every check passed (AUTO_APPROVE_THRESHOLD)`
+        : "Off: every component waits for an engineer (AUTO_APPROVE_ENABLED)"],
     ]],
     ["Scope", [["Cost Sheet Types automated", options.cost_sheet_types.map((t) => t.name).join(", ")],
       ["Other types", "Recognised and flagged for review, never mapped automatically. Enable more in ENABLED_COST_SHEET_TYPES."]]],

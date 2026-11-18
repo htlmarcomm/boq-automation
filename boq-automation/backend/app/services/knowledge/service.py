@@ -615,7 +615,9 @@ def sync_feedback(db, desc: BOQDescription) -> None:
     db.flush()
     db.execute(delete(KnowledgeParent).where(KnowledgeParent.source == "feedback",
                                              KnowledgeParent.description_id == desc.id))
-    approved = [m for m in desc.mappings if m.status == "approved"]
+    # Only an engineer's decisions are learnt: an auto-approval is the engine's own judgement, and
+    # learning from it would let the engine confirm itself.
+    approved = [m for m in desc.mappings if m.status == "approved" and m.approval != "auto"]
     if approved:
         kp = KnowledgeParent(source="feedback", description_id=desc.id, job_id=desc.job_id,
                              filename=f"Review of run #{desc.job_id}", sheet="", row_number=desc.row_number,
@@ -640,7 +642,9 @@ def _attrs_record(a: Attrs) -> dict:
 
 def _known(p: KnowledgeParent) -> KnownParent:
     full = (p.attrs or {}).get("_full")
-    attrs = Attrs.load(full) if full else parent_attrs(p.description, list(p.context or []))
+    # Records stored before thickness and service were read separately are read again, so a
+    # 13 mm insulation thickness is never compared as a 13 mm diameter.
+    attrs = Attrs.load(full) if full and "thickness" in full else parent_attrs(p.description, list(p.context or []))
     return KnownParent(p.id, p.source, p.filename, p.sheet, p.row_number, p.description, list(p.context or []),
                        [KnownComponent(c.item_no, c.item_brief, c.cost_sheet_type, c.class_name,
                                        c.resolved_cost_sheet_type or "")

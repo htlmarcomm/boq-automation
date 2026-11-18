@@ -21,6 +21,9 @@ function RunSettings({ onStarted, onCancel }) {
   const [maxCandidates, setMaxCandidates] = useState(5);
   const [inferred, setInferred] = useState(true);
   const [manualLow, setManualLow] = useState(true);
+  const [autoApprove, setAutoApprove] = useState(true);
+  const [autoThreshold, setAutoThreshold] = useState(85);
+  const [addAll, setAddAll] = useState(true);
   const [error, setError] = useState(null);
   const [starting, setStarting] = useState(false);
 
@@ -29,6 +32,9 @@ function RunSettings({ onStarted, onCancel }) {
     setTypes(options.cost_sheet_types.map((t) => t.name));
     setThreshold(options.defaults.confidence_threshold);
     setMaxCandidates(options.defaults.max_candidates);
+    if (options.defaults.auto_approve !== undefined) setAutoApprove(options.defaults.auto_approve);
+    if (options.defaults.auto_approve_threshold) setAutoThreshold(options.defaults.auto_approve_threshold);
+    if (options.defaults.add_all_matches !== undefined) setAddAll(options.defaults.add_all_matches);
   }, [options]);
   useEffect(() => {
     api.boqUploads().then((l) => setBoq(l.find((u) => u.id === boqId) ?? null));
@@ -46,6 +52,7 @@ function RunSettings({ onStarted, onCancel }) {
       onStarted(await api.createJob({
         boq_upload_id: boq.id, item_master_upload_id: master.id, cost_sheet_types: types,
         confidence_threshold: threshold, max_candidates: maxCandidates, suggest_inferred: inferred, manual_low_confidence: manualLow,
+        auto_approve: autoApprove, auto_approve_threshold: autoThreshold, add_all_matches: addAll,
       }));
     } catch (e) { setError(errorText(e)); } finally { setStarting(false); }
   }
@@ -80,6 +87,15 @@ function RunSettings({ onStarted, onCancel }) {
           <p className="text-xs text-slate-500 sm:col-span-2">Items whose quantity or unit is 0 are always skipped: they get no components and are not sent for review.</p>
           <label className="flex items-center gap-2.5 text-sm text-slate-700"><input type="checkbox" className="accent-brand-600" checked={inferred} onChange={(e) => setInferred(e.target.checked)} /> Suggest inferred components</label>
           <label className="flex items-center gap-2.5 text-sm text-slate-700"><input type="checkbox" className="accent-brand-600" checked={manualLow} onChange={(e) => setManualLow(e.target.checked)} /> Low confidence needs individual approval</label>
+          <label className="flex items-center gap-2.5 text-sm text-slate-700 sm:col-span-2"><input type="checkbox" className="accent-brand-600" checked={addAll} onChange={(e) => setAddAll(e.target.checked)} /> Add every match directly (no review queue)</label>
+          {addAll ? (
+            <p className="text-xs text-slate-500 sm:col-span-2">Every component that passes the technical checks (exact size, thickness, material, model, capacity, piping service) is added straight away. Lines with no reliable match stay unmatched. Check and correct everything in the final BOQ review before export.</p>
+          ) : (<>
+            <label className="flex items-center gap-2.5 text-sm text-slate-700"><input type="checkbox" className="accent-brand-600" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} /> Auto-approve components backed by evidence</label>
+            <label className="text-sm"><span className="label">Auto-approval confidence: {autoThreshold}%</span>
+              <input type="range" min={50} max={100} disabled={!autoApprove} className="w-full accent-brand-600" value={autoThreshold} onChange={(e) => setAutoThreshold(Number(e.target.value))} /></label>
+            <p className="text-xs text-slate-500 sm:col-span-2">A component is approved automatically only when every stated size, thickness, material, model and capacity is verified on it, nothing is uncertain, and its evidence-based confidence reaches this level. Everything else goes to the review queue, and every component is shown again in the final BOQ review before export.</p>
+          </>)}
         </div>
       </Disclosure>
       <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-5">
@@ -214,6 +230,7 @@ export default function MappingPage() {
     const s = scoped.map(lineStatus);
     return {
       mapped: s.filter((x) => x === "matched" || x === "approved").length,
+      partial: s.filter((x) => x === "partial").length,
       review: s.filter((x) => x === "review").length,
       scope: s.filter((x) => x === "scope_review").length,
       unmatched: s.filter((x) => x === "unmatched").length,
@@ -279,7 +296,8 @@ export default function MappingPage() {
           ...(zeros.length ? [{ label: "Skipped: qty/unit 0", value: <button className="underline decoration-slate-300 underline-offset-4 hover:decoration-slate-500" onClick={() => setZeroNotice(true)}>{zeros.length}</button>,
             hint: "Items whose quantity or unit is 0. No components are added and they are not sent for review. Click to see them." }] : []),
           { label: "Mapped", value: counts.mapped, tone: "good" },
-          { label: "Review required", value: counts.review, tone: counts.review ? "warn" : undefined },
+          ...(counts.partial ? [{ label: "Partly matched", value: counts.partial, tone: "warn", hint: "Components were added, but part of the line (often an installation item the Item Master lacks) has no reliable match." }] : []),
+          ...(counts.review ? [{ label: "Review required", value: counts.review, tone: "warn" }] : []),
           { label: "Outside this run's scope", value: counts.scope, tone: counts.scope ? "warn" : undefined,
             hint: "Lines that look like work of a Cost Sheet Type this run does not map. Nothing is added to them automatically; review them manually." },
           { label: "Unmatched", value: counts.unmatched, tone: counts.unmatched ? "bad" : undefined },

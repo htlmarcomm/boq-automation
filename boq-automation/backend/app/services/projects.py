@@ -22,7 +22,7 @@ STATUSES = ("draft", "uploaded", "processing", "in_progress", "paused", "under_r
 ACTIVE_JOB = ("queued", "running", "pausing")
 NOT_MAPPED = ("skipped", "mapped", "incomplete", "zero")  # lines that never get components from a run
 # Audit actions written by the system, not by a reviewer.
-SYSTEM_ACTIONS = ("carried_over",)
+SYSTEM_ACTIONS = ("carried_over", "auto_approve")
 
 
 class ProjectLocked(Exception):

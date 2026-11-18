@@ -195,7 +195,33 @@ NOT_MODELS = re.compile(r"^(R\d{2,3}[A-Z]?|IP\d+|\d+[A-Z]{1,5}|DN\d+|PN\d+|SCH\d
 SIZE_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:MM\b|MM\.|M\.M\b)")
 DN_RE = re.compile(r"\b(?:DN|NB)\s*-?\s*(\d+(?:\.\d+)?)\b|\b(\d+(?:\.\d+)?)\s*NB\b")
 PHI_RE = re.compile(r"[Ø]\s*(\d+(?:\.\d+)?)")
-INCH_RE = re.compile(r"(?<![\d./])(\d+(?:\.\d+)?|\d+/\d+)\s*(?:\"|INCH\b|INCHES\b)")
+# 1/2", 1-1/8", 1 1/8 inch, 3/4'' and the master's 5/8' (a single quote after a fraction is an inch mark).
+INCH_RE = re.compile(r"(?<![\d./])(\d+[- ]\d+/\d+|\d+(?:\.\d+)?|\d+/\d+)\s*(?:\"|''|INCH\b|INCHES\b)")
+INCH_QUOTE_RE = re.compile(r"(?<![\d./])(\d+[- ]\d+/\d+|\d+/\d+)\s*'(?!')")
+# Wall or insulation thickness, kept apart from diameter: "13 MM THICK", "THICKNESS 19 MM", "19MM THK".
+THICK_RES = [re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:MM\.?)?\s*(?:THK|THICK(?:NESS)?)\b\.?"),
+             re.compile(r"\b(?:THK|THICK(?:NESS)?)\.?\s*(?:OF\s*)?[:=\-]?\s*(\d+(?:\.\d+)?)\s*MM\b")]
+# A size labelled as the diameter of the pipe (so the other sizes of an insulation item are its thickness).
+DIA_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*MM\.?\s*(?:DIA\b|DIAMETER\b|OD\b|PIPE\b)|\b(?:DIA|DIAMETER|OD)\.?\s*[:=\-]?\s*(\d+(?:\.\d+)?)")
+# What a pipe, fitting or insulation serves. Refrigerant and drain piping must never be confused.
+SERVICE_RES = [
+    ("DRAIN", re.compile(r"\bDRAIN(?:AGE)?\b|\bCONDENSATE\b|\bRAIN ?WATER\b|\bSOIL\b|\bWASTE WATER\b")),
+    ("REFRIGERANT", re.compile(r"\bREFRIGERA(?:NT|TION)\b|\bLIQUID (?:LINE|PIPE)\b|\bSUCTION (?:LINE|PIPE)\b"
+                               r"|\bGAS (?:LINE|PIPE)\b|\bACR\b|\bREFNET\b|\bBRANCH JOINT\b|\bHEADER\b.*\bVRV\b")),
+    ("WATER", re.compile(r"\bCHILLED WATER\b|\bCHW\b|\bHOT WATER\b|\bCONDENSER WATER\b|\bCOOLING WATER\b"
+                         r"|\bMAKE[- ]?UP WATER\b|\bDOMESTIC WATER\b|\bWATER (?:LINE|PIPE)\b|\bPLANT ROOM\b")),
+]
+# Which line of a refrigerant pair a pipe is: "(LIQUID) 19.1 MM", "( GAS )", "SUCTION LINE".
+ROLE_RES = [("LIQUID", re.compile(r"\bLIQUID\b")),
+            ("GAS", re.compile(r"\(\s*GAS\s*\)|\bGAS (?:LINE|PIPE)\b|\bSUCTION\b|\bDISCHARGE LINE\b"))]
+PIPING_RE = re.compile(r"\b(PIPE|TUBE|TUBING|ELBOW|BEND|TEE|REDUCER|COUPLER|COUPLING|SOCKET|UNION|NIPPLE|FLARE|"
+                       r"END CAP|CROSSOVER|TRAP)\b")
+NOT_PIPING_RE = re.compile(r"\b(CABLE|WIRE|EARTH|CONDUIT|TRAY|DUCT)\b")
+# The services a piping material can carry when the text does not say: copper is refrigerant (ACR)
+# or water piping, never drain; plastics are drain or water, never refrigerant.
+MATERIAL_SERVICES = {"COPPER": {"REFRIGERANT", "WATER"}, "PVC": {"DRAIN", "WATER"}, "UPVC": {"DRAIN", "WATER"},
+                     "CPVC": {"DRAIN", "WATER"}, "HDPE": {"DRAIN", "WATER"}, "PPR": {"WATER", "DRAIN"},
+                     "GI": {"WATER", "DRAIN"}, "MS": {"WATER", "DRAIN"}}
 DIM_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:MM)?\s*[X*]\s*(\d+(?:\.\d+)?)(?:\s*(?:MM)?\s*[X*]\s*(\d+(?:\.\d+)?))?")
 TRAILING_NUM_RE = re.compile(r"(?:\s|-)(\d{2,4})\s*$")
 UNIT_RES = {
@@ -252,10 +278,39 @@ def _num(s: str) -> float:
 
 
 def _inch(s: str) -> float:
+    whole = 0.0
+    m = re.match(r"^(\d+)[- ](\d+/\d+)$", s)
+    if m:  # 1-1/8 or 1 1/8
+        whole, s = float(m.group(1)), m.group(2)
     if "/" in s:
         a, b = s.split("/")
-        return round(float(a) / float(b) * 25.4, 1)
-    return round(float(s) * 25.4, 1)
+        return round((whole + float(a) / float(b)) * 25.4, 2)
+    return round(float(s) * 25.4, 2)
+
+
+# Inch sizes become mm with rounding: 5/8" = 15.875 is written 15.88 or 15.9, 1-1/4" = 31.75 is
+# written 31.7 or 31.8. Two figures are the same size only when they round the same inch size, or are
+# within a few hundredths of a millimetre. 20 mm is never 25 mm, and 41.1 mm is not 41.3 mm.
+INCH_SIZES = sorted({round(n / 16 * 25.4, 3) for n in range(2, 129)})
+
+
+def _inch_size(v: float) -> float | None:
+    for s in INCH_SIZES:
+        if abs(v - s) <= 0.06:
+            return s
+    return None
+
+
+def same_size(a: float, b: float) -> bool:
+    if abs(a - b) <= 0.03:
+        return True
+    ia = _inch_size(a)
+    return ia is not None and ia == _inch_size(b)
+
+
+def common_sizes(required, offered) -> set[float]:
+    """The required sizes that the offered ones state (exactly, up to inch/mm rounding)."""
+    return {r for r in required if any(same_size(r, o) for o in offered)}
 
 
 @dataclass
@@ -274,6 +329,10 @@ class Attrs:
     sides: set[str] = field(default_factory=set)
     refrigerants: set[str] = field(default_factory=set)
     inferred: set[str] = field(default_factory=set)  # capacity keys read from a model number (nominal)
+    thickness: set[float] = field(default_factory=set)  # wall or insulation thickness, mm (never a diameter)
+    services: set[str] = field(default_factory=set)  # stated service: REFRIGERANT | DRAIN | WATER
+    service_fit: set[str] = field(default_factory=set)  # services it can carry: stated, or implied by material
+    roles: set[str] = field(default_factory=set)  # refrigerant line role: GAS (suction) | LIQUID
 
     def as_dict(self) -> dict:
         return {
@@ -282,10 +341,11 @@ class Attrs:
             "gauge": sorted(self.gauge), "models": sorted(self.models), "brands": sorted(self.brands),
             "materials": sorted(self.materials), "equipment_form": sorted(self.forms),
             "unit_side": sorted(self.sides), "refrigerant": sorted(self.refrigerants),
+            "thickness_mm": sorted(self.thickness), "service": sorted(self.services),
         }
 
     _SETS = ("sizes", "soft_sizes", "sqmm", "core", "gauge", "models", "brands", "materials", "forms", "sides",
-             "refrigerants", "inferred")
+             "refrigerants", "inferred", "thickness", "services", "service_fit", "roles")
 
     def dump(self) -> dict:
         """Lossless JSON form, stored with a knowledge record so it need not be re-derived."""
@@ -336,12 +396,20 @@ def joined_models(text: str) -> dict[str, set[str]]:
 def extract_attrs(text: str) -> Attrs:
     t = canon(text)
     a = Attrs()
+    # Thickness first, and blanked out, so "13 MM THICK" is never read as a 13 mm diameter and
+    # "15.88 MM X 0.81 MM THICK" is a 15.88 mm pipe, not a 15.88 x 0.81 dimension.
+    t_dims = t
+    for rx in THICK_RES:
+        for m in rx.finditer(t_dims):
+            a.thickness.add(float(m.group(1)))
+            t_dims = t_dims[:m.start()] + " " * (m.end() - m.start()) + t_dims[m.end():]
+    t_dims = re.sub(r"\s[X*]\s*$|\s[X*](?=\s{3,})", " ", t_dims)
     dims_spans = []
-    for m in DIM_RE.finditer(t):
+    for m in DIM_RE.finditer(t_dims):
         vals = tuple(sorted(float(x) for x in m.groups() if x))
         a.dims.add(vals)
         dims_spans.append(m.span())
-    masked = t
+    masked = t_dims
     for s, e in reversed(dims_spans):
         masked = masked[:s] + " " * (e - s) + masked[e:]
     masked_nosq = SQMM_RE.sub(" ", masked)
@@ -349,6 +417,14 @@ def extract_attrs(text: str) -> Attrs:
     a.sizes.update(float(x or y) for x, y in DN_RE.findall(masked))
     a.sizes.update(float(x) for x in PHI_RE.findall(t))
     a.sizes.update(_inch(x) for x in INCH_RE.findall(masked))
+    a.sizes.update(_inch(x) for x in INCH_QUOTE_RE.findall(masked))
+    if re.search(r"\bINSULATION\b", t) and a.sizes:
+        # An insulation item's own figure is its thickness ("INSULATION 13 MM", "THERMAL INSULATION
+        # 9 MM - 350 MM DIA"); only a figure labelled as the pipe's diameter stays a size.
+        dia = {float(x or y) for x, y in DIA_RE.findall(masked_nosq)}
+        if dia or not PIPING_RE.search(t):
+            a.thickness |= {s for s in a.sizes if s not in dia}
+            a.sizes &= dia
     for key, rx in UNIT_RES.items():
         m = rx.search(t)
         if m:
@@ -372,10 +448,19 @@ def extract_attrs(text: str) -> Attrs:
     a.brands = {b for b in BRANDS if re.search(rf"\b{b}\b", t)}
     if re.search(r"\bBLUE STAR\b", t):
         a.brands.add("BLUESTAR")
-    a.materials = {m for m in MATERIALS if re.search(rf"\b{m}\b", t)}
+    # A two-letter code inside a model number is not a material: "MS-GK18VA" is a Mitsubishi model,
+    # not mild steel.
+    a.materials = {m for m in MATERIALS
+                   if re.search(rf"\b{m}\b" if len(m) > 2 else rf"(?<![-/])\b{m}\b(?![-/][A-Z])", t)}
     a.forms = equipment_forms(t)
     a.sides = unit_sides(t)
     a.refrigerants = set(re.findall(r"\b(R410A|R32|R22|R407C)\b", t))
+    a.services = {name for name, rx in SERVICE_RES if rx.search(t)}
+    a.roles = {name for name, rx in ROLE_RES if rx.search(t)}
+    a.service_fit = set(a.services)
+    if not a.service_fit and PIPING_RE.search(t) and not NOT_PIPING_RE.search(t):
+        for mat in a.materials:
+            a.service_fit |= MATERIAL_SERVICES.get(mat, set())
     if a.sqmm and not a.core:  # "2 C + 1 SQ.MM" is a two-core cable
         a.core.update(float(x) for x in re.findall(r"(?<![\d.])(\d+)\s*C\b", t))
     if not a.sizes and not a.capacity and not a.dims and not a.gauge:

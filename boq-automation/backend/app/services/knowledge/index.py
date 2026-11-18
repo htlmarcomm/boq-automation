@@ -21,7 +21,9 @@ from functools import cached_property
 import numpy as np
 
 from app.services.ai_matching.retrieval import HybridTextIndex
-from app.services.item_master.normalize import MATERIAL_FAMILIES, Attrs, canon, extract_attrs, forms_conflict
+from app.services.item_master.normalize import (
+    MATERIAL_FAMILIES, Attrs, canon, common_sizes, extract_attrs, forms_conflict,
+)
 
 SOURCE_WEIGHT = {"historical": 1.0, "feedback": 0.7}
 MIN_SIMILARITY = 0.42  # below this a past description is not considered similar
@@ -93,9 +95,15 @@ def compatibility(line: Attrs, past: Attrs) -> tuple[bool, list[str]]:
             agree.append(f"same {key.upper()}")
     sa, sb = line.sizes | line.soft_sizes, past.sizes | past.soft_sizes
     if sa and sb:
-        if not (sa & sb):
+        if not common_sizes(sa, sb):  # exact diameter: a 20 mm precedent says nothing about 25 mm
             return False, []
         agree.append("same size")
+    if line.thickness and past.thickness:
+        if not common_sizes(line.thickness, past.thickness):
+            return False, []
+        agree.append("same thickness")
+    if line.services and past.services and not (line.services & past.services):
+        return False, []  # refrigerant piping precedent is no guide for drain piping
     if line.dims and past.dims and not (line.dims & past.dims):
         return False, []
     if line.materials and past.materials and not (line.materials & past.materials) \

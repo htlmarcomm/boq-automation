@@ -10,12 +10,14 @@ activity, then wording. When the line has no model, model points simply do not a
 from dataclasses import dataclass, field
 
 from app.services.item_master.normalize import (
-    MATERIAL_FAMILIES, NOMINAL_TOLERANCE, Attrs, forms_conflict, model_base,
+    MATERIAL_FAMILIES, NOMINAL_TOLERANCE, Attrs, common_sizes, forms_conflict, model_base,
 )
 from app.services.item_master.processor import Component
 
 from .requirements import ScopeItem
 
+MISSING_SIZE = "Item does not state a size"
+MISSING_THICKNESS = "Item does not state the required thickness"
 CAPACITY_UNSTATED_CAP = 44  # just below engine.MIN_SELECT_SCORE
 PRECEDENT_BONUS = 12
 HISTORY_BONUS = 24  # verified historical / approved use for a similar, compatible description
@@ -163,17 +165,50 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         else:
             out.conflicts.append(f"Material {', '.join(sorted(has.materials))} differs from required {', '.join(sorted(req_mat))}")
 
+    # Service: refrigerant, drain and water piping are different systems, whatever the wording.
+    if req.services and has.service_fit and not (req.services & has.service_fit):
+        out.conflicts.append(f"{'/'.join(sorted(has.service_fit)).title()} item for "
+                             f"{'/'.join(sorted(req.services)).lower()} piping")
+    elif has.services and req.service_fit and not (has.services & req.service_fit):
+        out.conflicts.append(f"{'/'.join(sorted(has.services)).title()} item; the BOQ's "
+                             f"{'/'.join(sorted(req.materials)) or 'piping'} cannot serve that")
+    elif req.services & has.service_fit:
+        points += 4
+        out.reasons.append(f"{'/'.join(sorted(req.services & has.service_fit)).title()} service")
+
+    # Gas and liquid lines of a refrigerant pair are different pipes.
+    if req.roles and has.roles and not (req.roles & has.roles):
+        out.conflicts.append(f"{'/'.join(sorted(has.roles)).title()} line for a "
+                             f"{'/'.join(sorted(req.roles)).lower()} line requirement")
+    elif req.roles & has.roles:
+        points += 4
+        out.reasons.append(f"{'/'.join(sorted(req.roles & has.roles)).title()} line")
+
+    # Diameter is exact: 20 mm is never 25 mm (inch figures match their mm equivalents).
     req_sizes = req.sizes | req.soft_sizes
     has_sizes = has.sizes | has.soft_sizes
     if req_sizes and not model_hit:
-        if req_sizes & has_sizes:
+        same = common_sizes(req_sizes, has_sizes)
+        if same:
             points += 16
-            out.reasons.append(f"Size {max(req_sizes & has_sizes):g} mm")
+            out.reasons.append(f"Size {max(same):g} mm")
+            if req.sizes and has.sizes and not common_sizes(has.sizes, req_sizes):
+                out.warnings.append(f"Also states size {sorted(has.sizes)} not in the BOQ line")
         elif has_sizes:
             out.conflicts.append(f"Size {sorted(has_sizes)} differs from required {sorted(req_sizes)}")
         else:
             points -= 4
-            out.warnings.append("Item does not state a size")
+            out.warnings.append(MISSING_SIZE)
+
+    if req.thickness:
+        same = common_sizes(req.thickness, has.thickness)
+        if same:
+            points += 10
+            out.reasons.append(f"Thickness {max(same):g} mm")
+        elif has.thickness:
+            out.conflicts.append(f"Thickness {sorted(has.thickness)} mm differs from required {sorted(req.thickness)} mm")
+        else:
+            out.warnings.append(MISSING_THICKNESS)
 
     if req.dims and has.dims and not (req.dims & has.dims):
         out.conflicts.append(f"Dimensions {sorted(has.dims)} differ from required {sorted(req.dims)}")

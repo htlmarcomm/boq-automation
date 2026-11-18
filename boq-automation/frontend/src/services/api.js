@@ -116,6 +116,7 @@ export const api = {
   descriptions: (id) => get(`/jobs/${id}/descriptions`),
 
   approve: (id) => post(`/mappings/${id}/approve`),
+  reopen: (id) => post(`/mappings/${id}/reopen`),
   markIncorrect: (id, note) => post(`/mappings/${id}/incorrect`, { note }),
   remove: (id) => http.delete(`/mappings/${id}`),
   replace: (id, item_no, note = "") => post(`/mappings/${id}/replace`, { item_no, note }),

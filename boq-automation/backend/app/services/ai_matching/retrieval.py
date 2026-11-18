@@ -17,7 +17,8 @@ from app.core.config import get_settings
 from app.services.item_master.normalize import (
     NOMINAL_TOLERANCE, Attrs, canon, extract_models, forms_conflict, model_base, norm_model, search_terms,
 )
-from app.services.item_master.processor import Component, reclassified
+from app.services.item_master import exclusions
+from app.services.item_master.processor import Component, contextually_reclassified, reclassified
 
 
 class LsaEmbedder:
@@ -151,10 +152,20 @@ class MasterIndexes:
 
     def __init__(self, components: list[Component], overrides: dict[str, str] | None = None):
         overrides = overrides or {}
+        components = exclusions.mark(components)
+        # Verified knowledge first; otherwise a record whose own wording contradicts its master type
+        # (installation work filed under supply) is filed under the type its function says.
         components = [reclassified(c, overrides[c.item_no]) if overrides.get(c.item_no, c.cost_sheet_type)
-                      != c.cost_sheet_type else c for c in components]
-        self.components = components
+                      != c.cost_sheet_type else c if c.item_no in overrides else contextually_reclassified(c)
+                      for c in components]
+        # Every record stays findable by Item No. (for traceability and to refuse it by name), but
+        # an excluded one is in no index and no list below: nothing can retrieve or rank it.
         self.by_no = {c.item_no: c for c in components}
+        self.excluded: dict[str, str] = {c.item_no: c.excluded for c in components if c.excluded}
+        self.excluded_models: set[str] = {m for c in components if c.excluded for m in c.attrs.models}
+        components = [c for c in components if not c.excluded]
+        self.components = components
+        self.eligible = frozenset(c.item_no for c in components)
         self.by_type: dict[str, list[Component]] = {}
         for c in components:
             self.by_type.setdefault(c.cost_sheet_type, []).append(c)

@@ -36,6 +36,10 @@ class JobCreate(BaseModel):
     max_candidates: int = Field(default=5, ge=1, le=20)
     suggest_inferred: bool = True
     manual_low_confidence: bool = True
+    # Evidence-based auto-approval; None takes the server default (AUTO_APPROVE_*).
+    auto_approve: bool | None = None
+    auto_approve_threshold: int | None = Field(default=None, ge=50, le=100)
+    add_all_matches: bool | None = None  # None takes ADD_ALL_MATCHES
     reprocess_mapped: bool = False
     # Accepted for older clients and ignored: a zero quantity or unit is always skipped.
     zero_quantity: Literal["review", "skip"] = "skip"
@@ -64,6 +68,7 @@ class JobOut(ORM):
 
 class MappingOut(ORM):
     id: int
+    excluded: str = ""  # why this component may no longer be used ("" = eligible); read live, not stored
     item_no: str
     item_brief: str
     cost_sheet_type: str
@@ -81,6 +86,9 @@ class MappingOut(ORM):
     classification_source: str | None = "item_master"
     classification_note: str | None = ""
     evidence: list | None = []
+    approval: str | None = ""  # auto (approved by the engine on evidence) | manual (by an engineer) | ""
+    confidence_factors: list | None = []
+    review_reasons: list | None = []
 
 
 class DescriptionOut(ORM):

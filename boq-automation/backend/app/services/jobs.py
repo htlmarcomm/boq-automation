@@ -8,7 +8,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.core.config import get_settings
 from app.database.session import SessionLocal
@@ -17,6 +17,7 @@ from app.models.tables import (
     ProcessingHistory, now,
 )
 from app.services import projects
+from app.services.item_master import exclusions
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
 from app.services.ai_matching.providers import AI_MODES
 from app.services.ai_matching.requirements import build_requirement, precedent_key
@@ -37,15 +38,26 @@ _index_lock = threading.Lock()
 
 
 @lru_cache(maxsize=3)
-def _load_components(upload_id: int) -> tuple[Component, ...]:
+def _load_components(upload_id: int, rule: tuple) -> tuple[Component, ...]:
+    """Every record of one Item Master, each stamped with its exclusion (see exclusions.py). The
+    rule is part of the cache key, so a changed configuration is never served from an old build."""
     with SessionLocal() as db:
         rows = db.scalars(select(ItemMasterComponent).where(ItemMasterComponent.upload_id == upload_id)).all()
-        return tuple(build_component(r.raw) for r in rows)
+        return tuple(exclusions.mark([build_component(r.raw) for r in rows]))
+
+
+def components_for(upload_id: int) -> tuple[Component, ...]:
+    return _load_components(upload_id, exclusions.signature())
+
+
+def excluded_items(upload_id: int) -> dict[str, str]:
+    """Item No. -> reason, for the records of this Item Master that may never be used."""
+    return {c.item_no: c.excluded for c in components_for(upload_id) if c.excluded}
 
 
 @lru_cache(maxsize=3)
-def _load_indexes(upload_id: int, overrides: frozenset) -> MasterIndexes:
-    return MasterIndexes(list(_load_components(upload_id)), dict(overrides))
+def _load_indexes(upload_id: int, overrides: frozenset, rule: tuple) -> MasterIndexes:
+    return MasterIndexes(list(_load_components(upload_id, rule)), dict(overrides))
 
 
 def indexes_for(upload_id: int, kb=None) -> MasterIndexes:
@@ -53,9 +65,9 @@ def indexes_for(upload_id: int, kb=None) -> MasterIndexes:
     verified knowledge gives them. Rebuilt only when such a classification changes."""
     kb = kb if kb is not None else knowledge.snapshot()
     with _index_lock:
-        components = _load_components(upload_id)
+        components = components_for(upload_id)
         overrides = kb.classifier.overrides({c.item_no: c.cost_sheet_type for c in components}) if not kb.empty else {}
-        return _load_indexes(upload_id, frozenset(overrides.items()))
+        return _load_indexes(upload_id, frozenset(overrides.items()), exclusions.signature())
 
 
 def warm_indexes(indexes: MasterIndexes, cost_sheet_types: list[str]) -> None:
@@ -102,8 +114,19 @@ def ingest_item_master(upload_id: int) -> None:
             log.exception("Pre-building search indexes for Item Master %s failed", upload_id)
 
 
-def initial_status(confidence: int, flags: list[str], selection_type: str, threshold: int, require_manual: bool) -> str:
-    """Nothing is approved automatically. 'review' marks what must not be bulk-approved."""
+def initial_status(confidence: int, flags: list[str], selection_type: str, threshold: int, require_manual: bool,
+                   assessment=None) -> str:
+    """'approved' only when the evidence-based assessment auto-approves it (confidence.py); every
+    other component goes to the review queue. 'review' marks what must not be bulk-approved."""
+    if assessment is not None:
+        if assessment.auto_approve:
+            return "approved"
+        if require_manual and confidence < threshold:
+            return "review"
+        # Only reasons that need a decision block bulk approval; a score below the auto-approval
+        # threshold alone leaves it 'pending' (a quick check, approvable in bulk).
+        hard = [r for r in assessment.review_reasons if not r.startswith(("Confidence ", "Auto-approval is off"))]
+        return "review" if hard else "pending"
     blocking = [f for f in flags if not f.startswith(("Item Master cost", "Item does not state"))]
     if blocking or selection_type == "Inferred":
         return "review"
@@ -118,10 +141,24 @@ def mapping_from_selection(s: Selection, threshold: int, require_manual: bool) -
         item_no=c.item_no, item_brief=c.item_brief, cost_sheet_type=c.cost_sheet_type, class_name=c.class_name,
         cost=c.cost, confidence=s.confidence, selection_type=s.selection_type, reason=s.reason,
         scope_label=s.scope_label, flags=s.flags, source=s.source,
-        status=initial_status(s.confidence, s.flags, s.selection_type, threshold, require_manual),
+        status=initial_status(s.confidence, s.flags, s.selection_type, threshold, require_manual, s.assessment),
         master_cost_sheet_type=c.original_cost_sheet_type, ai_cost_sheet_type=c.cost_sheet_type,
         classification_source=cls.source if cls else "item_master", classification_note=cls.note if cls else "",
-        evidence=s.evidence)
+        evidence=s.evidence, approval="auto" if s.assessment is not None and s.assessment.auto_approve else "",
+        confidence_factors=s.assessment.factors if s.assessment is not None else [],
+        review_reasons=s.assessment.review_reasons if s.assessment is not None else [])
+
+
+def audit_auto(db, desc: BOQDescription) -> None:
+    """Record each auto-approval with the evidence behind it, as an engineer's approval would be."""
+    db.flush()
+    for m in desc.mappings:
+        if m.approval == "auto" and m.status == "approved":
+            db.add(MappingApproval(job_id=desc.job_id, description_id=desc.id, mapping_id=m.id, action="auto_approve",
+                                   item_no=m.item_no, user_id=None,
+                                   detail={"confidence": m.confidence, "factors": m.confidence_factors,
+                                           "cost_sheet_type": m.cost_sheet_type,
+                                           "master_cost_sheet_type": m.master_cost_sheet_type}))
 
 
 def _store_result(db, job: ProcessingHistory, line: SalesLine, result: LineResult, threshold: int,
@@ -139,6 +176,7 @@ def _store_result(db, job: ProcessingHistory, line: SalesLine, result: LineResul
     for s in result.selections:
         desc.mappings.append(mapping_from_selection(s, threshold, require_manual))
     db.add(desc)
+    audit_auto(db, desc)
     return desc
 
 
@@ -160,7 +198,8 @@ def load_precedents(db) -> dict[str, dict[str, int]]:
     rows = db.execute(select(BOQDescription.description, BOQDescription.context, ComponentMapping.item_no,
                              ComponentMapping.status)
                       .join(ComponentMapping, ComponentMapping.description_id == BOQDescription.id)
-                      .where(ComponentMapping.status.in_(("approved", "incorrect"))))
+                      .where(ComponentMapping.status.in_(("approved", "incorrect")))
+                      .where(or_(ComponentMapping.approval.is_(None), ComponentMapping.approval != "auto")))  # the engine's own approvals teach nothing
     for desc, ctx, item_no, status in rows:
         vote(desc, ctx, item_no, 1 if status == "approved" else -1)
     replaced = db.execute(select(BOQDescription.description, BOQDescription.context, MappingApproval.previous_item_no)
@@ -183,13 +222,17 @@ def _engine(db, job: ProcessingHistory, ai_client=None, failure_limit: int = 0) 
     return MatchingEngine(indexes_for(job.item_master_upload_id, kb), MatchConfig(
         selected_types=cfg["cost_sheet_types"], max_candidates=cfg["max_candidates"],
         suggest_inferred=cfg["suggest_inferred"], mode=job.mode, precedents=load_precedents(db),
-        knowledge=None if kb.empty else kb), ai_client=ai_client, ai_failure_limit=failure_limit)
+        knowledge=None if kb.empty else kb, auto_approve=bool(cfg.get("auto_approve", False)),
+        auto_approve_threshold=int(cfg.get("auto_approve_threshold") or get_settings().auto_approve_threshold),
+        add_all_matches=bool(cfg.get("add_all_matches", False))),
+        ai_client=ai_client, ai_failure_limit=failure_limit)
 
 
 # Fields of a mapping copied forward to the next version of a project.
 _MAPPING_FIELDS = ("item_no", "item_brief", "cost_sheet_type", "class_name", "cost", "confidence", "selection_type",
                    "reason", "scope_label", "flags", "source", "status", "master_cost_sheet_type", "ai_cost_sheet_type",
-                   "classification_source", "classification_note", "evidence")
+                   "classification_source", "classification_note", "evidence", "approval", "confidence_factors",
+                   "review_reasons")
 
 
 def _carry_line(db, job: ProcessingHistory, line: SalesLine, old: BOQDescription, version: int | None) -> BOQDescription:
@@ -224,7 +267,10 @@ def _carry_pool(db, job: ProcessingHistory) -> dict:
         return pool
     old = db.scalars(select(BOQDescription).where(BOQDescription.job_id == job.carried_from_job_id)
                      .order_by(BOQDescription.row_number)).all()
+    excluded = excluded_items(job.item_master_upload_id)
     for d in old:
+        if any(m.item_no in excluded for m in d.mappings):
+            continue  # an excluded component is never carried forward; the line is matched afresh
         if d.status not in ("mapped", "incomplete", "zero"):  # decided before matching; worked out again cheaply
             pool[projects.line_key(d)].append(d)
     return pool
@@ -540,9 +586,14 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
     if ok.flag:
         for sel in result.selections:
             sel.flags.append(ok.flag)
-    kept = {m.item_no for m in desc.mappings if m.source == "manual" or m.status == "approved"}
+    excluded = excluded_items(job.item_master_upload_id)
+    kept = {m.item_no for m in desc.mappings
+            if (m.source == "manual" or (m.status == "approved" and m.approval != "auto"))
+            and m.item_no not in excluded}  # auto-approvals are the engine's own and are worked out again
+    dropped = sorted({m.item_no for m in desc.mappings if m.item_no in excluded})
     db.add(MappingApproval(job_id=job.id, description_id=desc.id, action="regenerate", user_id=user_id,
-                           detail={"previous": [m.item_no for m in desc.mappings], "kept": sorted(kept)}))
+                           detail={"previous": [m.item_no for m in desc.mappings], "kept": sorted(kept),
+                                   **({"dropped_excluded": dropped} if dropped else {})}))
     desc.mappings = [m for m in desc.mappings if m.item_no in kept]
     # Delete the dropped suggestions before inserting new ones: the same item suggested again
     # would otherwise collide with its old row (unique per line and item).
@@ -550,6 +601,7 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
     for s in result.selections:
         if s.component.item_no not in kept:
             desc.mappings.append(mapping_from_selection(s, cfg["confidence_threshold"], cfg["manual_low_confidence"]))
+    audit_auto(db, desc)
     if not desc.requirements_edited:
         desc.requirements = {**result.requirement.as_dict(), "historical_examples": result.history}
     desc.candidates, desc.unmatched, desc.notes = result.candidates, result.unmatched, result.notes
@@ -565,7 +617,8 @@ def mapping_from_master(c: Component, confidence: int, reason: str) -> Component
     return ComponentMapping(item_no=c.item_no, item_brief=c.item_brief, cost_sheet_type=c.cost_sheet_type,
                             class_name=c.class_name, cost=c.cost, confidence=confidence, selection_type="Explicit",
                             reason=reason, scope_label="Manual selection", flags=validator.component_flags(c),
-                            source="manual", status="approved", master_cost_sheet_type=c.original_cost_sheet_type,
+                            source="manual", status="approved", approval="manual",
+                            master_cost_sheet_type=c.original_cost_sheet_type,
                             ai_cost_sheet_type=c.cost_sheet_type, classification_source=cls.source,
                             classification_note=cls.note, evidence=[])
 
@@ -577,6 +630,9 @@ def _report_row(d: BOQDescription, m: ComponentMapping) -> dict:
             "cost_sheet_type": m.cost_sheet_type, "master_cost_sheet_type": m.master_cost_sheet_type,
             "classification_source": m.classification_source, "class_name": m.class_name,
             "confidence": m.confidence, "selection_type": m.selection_type, "status": m.status,
+            "approval": {"auto": "Auto-approved", "manual": "Engineer"}.get(m.approval or "", ""),
+            "confidence_factors": "; ".join(f"{f.get('factor')} {f.get('points'):+g}" for f in (m.confidence_factors or [])),
+            "review_reasons": "; ".join(m.review_reasons or []),
             "source": m.source, "reason": m.reason, "evidence": refs, "flags": "; ".join(m.flags)}
 
 
@@ -584,7 +640,7 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
     settings = get_settings()
     descs = db.scalars(select(BOQDescription).where(BOQDescription.job_id == job.id)
                        .order_by(BOQDescription.row_number)).all()
-    by_no = {c.item_no: c for c in _load_components(job.item_master_upload_id)}
+    by_no = {c.item_no: c for c in components_for(job.item_master_upload_id)}
     enabled = job.config["cost_sheet_types"]
     errors: list[str] = []
     plans: list[ChildPlan] = []

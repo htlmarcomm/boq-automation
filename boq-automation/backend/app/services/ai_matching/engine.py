@@ -4,11 +4,13 @@ from dataclasses import dataclass, field
 
 from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.parser import SalesLine
-from app.services.item_master.normalize import canon, joined_models
+from app.services.item_master.normalize import canon, joined_models, model_base, norm_model
 from app.services.item_master.processor import Component
 from app.services.validation import validator
 
-from . import providers
+from app.services.item_master import exclusions
+
+from . import confidence, providers
 from .claude_evaluator import AIUnavailable
 from .requirements import Requirement, ScopeItem, build_requirement, precedent_key
 from .retrieval import MasterIndexes
@@ -44,6 +46,10 @@ class MatchConfig:
     precedents: dict = field(default_factory=dict)
     # knowledge.index.KnowledgeSnapshot: verified historical BOQs and approved reviews
     knowledge: object = None
+    # Evidence-based auto-approval (see confidence.py): on, and the confidence it needs.
+    auto_approve: bool = False
+    auto_approve_threshold: int = 85
+    add_all_matches: bool = False  # every component that passes the hard checks is added
 
 
 @dataclass
@@ -57,6 +63,13 @@ class Selection:
     source: str = "rule"
     classification: object = None  # knowledge.index.Classification, set by the validator
     evidence: list[dict] = field(default_factory=list)  # verified examples supporting the choice
+    scored: Scored | None = None  # the rule evaluation behind it: technical checks, history
+    req_attrs: object = None  # the technical requirements of the scope item it answers
+    margin: float | None = None  # points ahead of the next compatible candidate (None: the only one)
+    ai_confidence: int | None = None  # what an AI said, recorded only
+    ai_top_pick: bool = False  # the AI chose the rule engine's best candidate
+    ai_review: str = ""  # the AI asked for review, and why
+    assessment: object = None  # confidence.Assessment, set after validation
 
 
 @dataclass
@@ -208,7 +221,8 @@ class MatchingEngine:
         kb = self.config.knowledge
         if kb is None or kb.empty:
             return None
-        return kb.evidence(line.row.text, line.context, req.attrs, set(self.indexes.by_no),
+        # Only eligible records count as evidence: a verified use of an excluded one is ignored.
+        return kb.evidence(line.row.text, line.context, req.attrs, set(self.indexes.eligible),
                            self.config.selected_types)
 
     def match_line(self, line: SalesLine) -> LineResult:
@@ -221,6 +235,7 @@ class MatchingEngine:
         evidence = self._evidence(line, req)
         result = LineResult(req, in_scope=True, evidence=evidence,
                             history=evidence.payload() if evidence is not None else [])
+        self._note_excluded_model(req, result)
         groups = list(dict.fromkeys(REGISTRY[t].group for t in targets))
         best: tuple[float, str, list[ScopeOutcome]] | None = None
         per_group: dict[str, list[ScopeOutcome]] = {}
@@ -266,6 +281,8 @@ class MatchingEngine:
             result.selections = []
         validator.finalize_line(result, self.indexes, line, self.config.selected_types,
                                 self.config.knowledge, evidence)
+        confidence.assess_line(result, self.config.auto_approve_threshold, self.config.auto_approve,
+                               self.config.add_all_matches)
         return result
 
     @staticmethod
@@ -300,7 +317,7 @@ class MatchingEngine:
         extra = []
         for no, ev in evidence.items.items():
             c = self.indexes.by_no.get(no)
-            if c is None or no in covered or c.cost_sheet_type not in self.config.selected_types:
+            if c is None or c.excluded or no in covered or c.cost_sheet_type not in self.config.selected_types:
                 continue
             if ev.support < COMPANION_SUPPORT or history_strength(ev) < STRONG_HISTORY:
                 continue
@@ -356,6 +373,21 @@ class MatchingEngine:
         for item in req.scope_items:
             if item.is_head and item.attrs is not None:
                 item.attrs.models = (item.attrs.models - fragments) | found
+
+    def _note_excluded_model(self, req: Requirement, result: LineResult) -> None:
+        """The line names a model that only exists as an excluded component: say so, so the gap is
+        understood, instead of an unexplained "model not in the Item Master"."""
+        head = next((i for i in req.scope_items if i.is_head), None)
+        stated = head.attrs.models if head and head.attrs else set()
+        bases = lambda ms: {model_base(norm_model(m)) for m in ms} - {""}  # noqa: E731  FXFSQ50 ~ FXFSQ50ARV16
+        named = {m for m in stated if m in self.indexes.excluded_models
+                 or model_base(norm_model(m)) in bases(self.indexes.excluded_models)}
+        named = {m for m in named if m not in self.indexes.models
+                 and model_base(norm_model(m)) not in bases(self.indexes.models)}
+        if named:
+            result.notes.append(f"Model {', '.join(sorted(named))} is only listed as an excluded component "
+                                f"({', '.join(exclusions.brands())}); none is suggested. Choose an eligible "
+                                "alternative by hand if one applies.")
 
     def _note_blank_cost_sheet(self, req: Requirement, result: LineResult, outcomes: list[ScopeOutcome]) -> None:
         """Blank-type records are never selected, but a strong one is worth a human's attention."""
@@ -415,8 +447,10 @@ class MatchingEngine:
             reason = "; ".join(best.reasons) or "Closest text match"
             if companion:
                 reason = f"Verified BOQs include it with this kind of line; suggested for review. {reason}"
-            result.selections.append(Selection(best.component, best.score, o.item.selection_type, reason,
-                                               o.item.label, flags))
+            result.selections.append(Selection(
+                best.component, best.score, o.item.selection_type, reason, o.item.label, flags, scored=best,
+                req_attrs=o.item.attrs or req.attrs,
+                margin=ranked[0].score - ranked[1].score if len(ranked) > 1 else None))
 
     def _decide_with_ai(self, line: SalesLine, req: Requirement, outcomes: list[ScopeOutcome],
                             result: LineResult) -> None:
@@ -435,8 +469,9 @@ class MatchingEngine:
                                 "approved_in_reviews": (s.history.parents - s.history.historical) if s.history else 0,
                                 "rule_score": s.score, "rule_notes": s.reasons + s.warnings} for s in ranked],
             })
-            for s in ranked:
-                allowed[s.component.item_no] = (s, o)
+            for i, s in enumerate(ranked):
+                runner = max((x.score for x in ranked if x is not s), default=None)
+                allowed[s.component.item_no] = (s, o, i == 0, None if runner is None else s.score - runner)
         payload = {"sales_line": line.row.text, "parent_sections": line.context,
                    "uom": line.row.uom, "quantity": line.row.billable_qty,
                    "line_cost_sheet_type": line.row.cost_sheet_type or None,
@@ -462,9 +497,12 @@ class MatchingEngine:
                 continue
             if sel.selection_type == "Inferred" and not self.config.suggest_inferred:
                 continue
-            scored, o = allowed[sel.item_no]
+            scored, o, top, margin = allowed[sel.item_no]
             flags = list(scored.warnings)
-            if answer.needs_review:
-                flags.append(answer.review_reason or "The AI requested review")
-            result.selections.append(Selection(scored.component, sel.confidence, sel.selection_type, sel.reason,
-                                               o.item.label, flags, source=self.config.mode))
+            if sel.selection_type == "Explicit" and o.item.selection_type == "Inferred":
+                sel.selection_type = "Inferred"  # the line does not name it, whatever the AI calls it
+            result.selections.append(Selection(
+                scored.component, sel.confidence, sel.selection_type, sel.reason, o.item.label, flags,
+                source=self.config.mode, scored=scored, req_attrs=o.item.attrs or req.attrs, margin=margin,
+                ai_confidence=sel.confidence, ai_top_pick=top,
+                ai_review=(answer.review_reason or "The AI requested review") if answer.needs_review else ""))

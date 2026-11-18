@@ -33,9 +33,14 @@ def classify(c: Component, knowledge=None, evidence=None):
 
     master_type = c.original_cost_sheet_type
     if knowledge is None:
+        if c.type_note:
+            return c, Classification(c.cost_sheet_type, "context", c.type_note)
         return c, Classification(c.cost_sheet_type, "item_master" if c.cost_sheet_type == master_type else "historical")
     local = evidence.items.get(c.item_no) if evidence is not None else None
     cls = knowledge.classifier.resolve(c.item_no, master_type, local)
+    if cls.source == "item_master" and c.type_note:
+        # No verified evidence either way: the record's own function decides, and an engineer confirms.
+        return c, Classification(c.cost_sheet_type, "context", c.type_note)
     if cls.cost_sheet_type == c.cost_sheet_type:
         return c, cls
     base = c if c.master_cost_sheet_type is None else reclassified(c, master_type)
@@ -52,6 +57,11 @@ def finalize_line(result, indexes, line: SalesLine, selected_types: list[str], k
         master = indexes.by_no.get(s.component.item_no)
         if master is None:
             result.notes.append(f"{s.component.item_no} is not in the Item Master; discarded.")
+            continue
+        if master.excluded:  # last line of defence: whoever proposed it, an excluded record is never kept
+            result.notes.append(f"{master.item_no} is excluded ({master.excluded}); discarded.")
+            result.unmatched.append(f"{s.scope_label}: only an excluded component fitted; choose an eligible "
+                                    "alternative by hand")
             continue
         if master.item_no in seen:
             continue
@@ -93,8 +103,12 @@ def validate_for_export(item_no: str, cost_sheet_type: str, indexes_by_no: dict,
     The Item Number must exist in the Item Master. The Cost Sheet Type is the reviewed
     recommendation, which may differ from the master's value by design, but it must be a
     supported type within this run's scope."""
-    if indexes_by_no.get(item_no) is None:
+    master = indexes_by_no.get(item_no)
+    if master is None:
         return [f"{item_no} is not in the Item Master"]
+    if getattr(master, "excluded", ""):
+        return [f"{item_no} ({master.item_brief}) is excluded ({master.excluded}) and cannot be exported; "
+                "remove it or replace it with an eligible component"]
     if not cost_sheet_type:
         return [f"{item_no} has no Cost Sheet Type"]
     if cost_sheet_type not in REGISTRY or cost_sheet_type not in enabled_types:

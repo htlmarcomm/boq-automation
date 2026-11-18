@@ -50,10 +50,29 @@ class Settings(BaseSettings):
     embedding_backend: str = "lsa"  # lsa | sentence-transformers
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
+    # Brands whose components are never suggested, chosen, replaced in, approved or exported (see
+    # services/item_master/exclusions.py). Comma-separated; empty turns the rule off.
+    excluded_brands: str = "Daikin"
+    # Model series of the excluded brands that the Item Master does not reveal (it finds most itself).
+    excluded_model_prefixes: str = ""
     enabled_cost_sheet_types: str = "Highside Supply,Highside Installation,Lowside Supply,Lowside Installation"
     cors_origins: str = "http://localhost:5173"
 
     default_confidence_threshold: int = 75
+    # Evidence-based auto-approval (services/ai_matching/confidence.py). A component is approved
+    # without a human only when every hard check passes, nothing is unresolved, and its evidence-
+    # based confidence reaches this threshold. Each run can change both.
+    auto_approve_enabled: bool = True
+    auto_approve_threshold: int = 85
+    # Add every component that passes the hard checks straight away (no review queue); lines with no
+    # reliable match stay unmatched, and everything is checked in the final BOQ review. Each run can
+    # change it. Off = only evidence that reaches AUTO_APPROVE_THRESHOLD is added automatically.
+    add_all_matches: bool = True
+    # In that mode, a match whose evidence-based confidence is below this is too weak to add: the
+    # line keeps it as the closest candidate and lists the gap as unmatched.
+    add_min_confidence: int = 45
+    # JSON overriding the confidence factor weights, e.g. {"history": 30, "technical": 30}, for calibration.
+    confidence_weights_json: str = ""
     default_max_candidates: int = 5
 
     # ---- authentication ----

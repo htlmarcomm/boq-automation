@@ -108,7 +108,18 @@ Cost Sheet Type priority, highest first:
 
 Item Numbers always come from the Item Master. Each suggestion keeps the Item Master type, the recommended type, how it was decided, and the verified examples behind it.
 
-Nothing is auto-approved. Items with data problems or low confidence get status `review` and must be approved one by one; **Approve all pending** skips them.
+### Engineering checks, confidence and auto-approval
+
+- **Hard checks (reject, whatever the score):** a different model, make, equipment type, indoor/outdoor side, refrigerant, material, capacity, cable size, core or gauge; a **diameter that is not exactly the line's** (inch sizes match their mm equivalents: 5/8" = 15.88 mm, 1-1/8" = 28.58 mm; 20 mm never matches 25 mm); a **wall or insulation thickness** that differs ("13 MM THICK" is a thickness, never a diameter); and the wrong **piping service** (refrigerant, drain or water: copper is never drain piping, PVC never refrigerant piping). Verified historical descriptions with another size, thickness or service are not used as evidence.
+- **Cost Sheet Type in context:** verified BOQs, then approved corrections, then the Item Master. A record whose own wording is installation work but which the Item Master files under a supply type ("FIXING CPVC DRAIN PIPE 25 MM" under Lowside Supply) is treated as the same group's installation type for the mapping (shown as *Corrected from function*), keeps the Item Master value alongside, and always goes to review. The Item Master itself is never changed.
+- **Confidence is built from evidence** (`app/services/ai_matching/confidence.py`), never taken from the AI's own percentage (that is recorded only): technical requirements verified on the component, match quality, distinctness from the next candidate, verified historical use, and earlier approvals of the same line, minus unresolved concerns. Each factor is stored with the mapping and shown on the review screen.
+- **Add every match (default):** every component that passes the hard checks is added straight away, with no review queue; anything that would have needed a second look is kept as a *Check:* note on it. A match with confidence below `ADD_MIN_CONFIDENCE` (45) is not added: the line keeps it as the closest candidate and is listed as unmatched. Everything is checked and corrected in the final BOQ review before export. Turn it off per run (Mapping, Advanced settings) or with `ADD_ALL_MATCHES=false` to use the evidence threshold below instead.
+- **Refrigerant pairs:** a piping line stating two diameters under a gas/liquid heading ("41.3 mm dia 19.1 mm dia") gets two pipes, the larger as the gas line and the smaller as the liquid line, as verified BOQs map it. Adhesive, glass cloth, tape and similar finishing materials in a description are workmanship, not separate components.
+- **Auto-approval (when "add every match" is off):** a component is approved without a human only when no hard check fails, every size, thickness, material, model and capacity the line states is verified on it, nothing is uncertain (no equal alternative, disputed or wording-based Cost Sheet Type, AI review request, unnamed/inferred component, data flag), and its confidence reaches the run's threshold (default 85). Settings: `AUTO_APPROVE_ENABLED`, `AUTO_APPROVE_THRESHOLD`, `CONFIDENCE_WEIGHTS_JSON` (calibration); each run can change the first two (Mapping, Advanced settings).
+- **Review:** the **exceptions queue** lists only lines with a component that needs a decision or a gap, each with the reason. The **final BOQ review** lists every component (auto-approved, approved by hand, changed), with replace, add, remove, Cost Sheet Type correction, re-match, confirm and undo approval. Only approved components are exported.
+- **Learning:** only engineers' decisions become feedback and precedent. An auto-approval is learnt only once an engineer confirms it (Confirm, or Confirm line), so the engine never confirms itself. Every auto-approval, confirmation, undo and correction is in the audit history.
+
+Items with data problems or low confidence get status `review` and must be approved one by one; **Approve all pending** skips them.
 
 ## Export safety
 
@@ -134,6 +145,16 @@ Regenerate the samples from the originals, which are only read:
 python scripts/generate_samples.py --boq "<BOQ.xlsm>" --item-master "<ITEM MASTER.xlsx>" --out ../sample_data
 ```
 
+### Excluded brands (Daikin)
+
+Daikin components are never suggested, selected, replaced in, approved or exported, whatever their similarity score, historical frequency or confidence. One rule (`app/services/item_master/exclusions.py`, setting `EXCLUDED_BRANDS`, default `Daikin`) stamps each Item Master record, and every step reads that stamp:
+
+- **What counts as Daikin:** a record that names the brand in *any* column (Item Brief, Description, Family, Make, Model...), plus records that carry a Daikin model series without ever saying the name (`REFNET KHRP…`, `FILTER CHAMBER FOR DUCTABLE FXMQ…`, `EKEXV…` valve kits). A series is learned from the records that do name the brand, and dropped if a record naming another brand uses it. `EXCLUDED_MODEL_PREFIXES` adds series the master doesn't reveal.
+- **Where it is enforced (backend):** the search indexes (Item Master and vector search) never contain excluded records; verified history and approved reviews are ignored for them; the AI is never shown them and anything it names is discarded; validation drops any that slip through; manual add and replace refuse them (400) and the replacement search hides them; approving, bulk-approving and re-typing an existing excluded suggestion is refused (409); re-mapping drops excluded components even if approved; a revision does not carry them forward; and export is blocked, and re-verified after writing, if any is present.
+- **Nothing is deleted or changed:** records stay in the Item Master, the database and every historical BOQ, findable by Item No. and shown on the review screen as *Excluded*. Existing suggestions are marked, not removed: an engineer removes or replaces them.
+- **A line that names a Daikin model** gets a note saying the model exists only as an excluded component; an eligible non-Daikin alternative is suggested only if the usual matching finds one, and otherwise the line is left unmatched for review.
+- The general test suite runs with the rule off (its fixtures are Daikin records and it tests brand-independent mechanics); `tests/test_exclusion.py` runs with it on.
+
 ### Highside and Lowside
 
 All four Cost Sheet Types run through the one engine: Highside Supply, Highside Installation, Lowside Supply and Lowside Installation. Each run chooses which of them to map (Run mapping, Cost Sheet Types).
@@ -154,5 +175,5 @@ All four Cost Sheet Types run through the one engine: Highside Supply, Highside 
 - No login: every action is recorded against one `local` user. Add authentication before wider rollout.
 - Jobs run in an in-process thread pool. A restart marks running jobs as failed; they are not resumed.
 - The knowledge index is rebuilt in memory from the database when the knowledge changes (embeddings are not persisted). Historical BOQs uploaded before any Item Master are reprocessed automatically when one becomes ready.
-- Confidence scores from the rule engine are uncalibrated heuristics.
+- Confidence weights and the auto-approval threshold are starting values; calibrate them (`CONFIDENCE_WEIGHTS_JSON`, `AUTO_APPROVE_THRESHOLD`) against engineer-verified results before relying on auto-approval at scale.
 - `sample_data/ground_truth.json` was written by the developer, not verified by an engineer.

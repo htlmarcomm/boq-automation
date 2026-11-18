@@ -61,7 +61,7 @@ const STATUS = {
   // label, dot colour
   matched: ["Matched", "bg-brand-500"], approved: ["Approved", "bg-emerald-500"], verified: ["Verified", "bg-emerald-500"],
   completed: ["Completed", "bg-emerald-500"], ready: ["Ready", "bg-emerald-500"],
-  review: ["Review required", "bg-amber-500"], pending: ["Pending", "bg-slate-400"], queued: ["Queued", "bg-slate-400"],
+  review: ["Review required", "bg-amber-500"], auto_approved: ["Added automatically", "bg-teal-500"], partial: ["Partly matched", "bg-amber-400"], pending: ["Pending", "bg-slate-400"], queued: ["Queued", "bg-slate-400"],
   running: ["Running", "bg-brand-500"], processing: ["Processing", "bg-brand-500"],
   unmatched: ["Unmatched", "bg-rose-500"], rejected: ["Rejected", "bg-rose-500"], failed: ["Failed", "bg-rose-500"],
   skipped: ["Out of scope", "bg-slate-300"], preserved: ["Already mapped", "bg-slate-300"],
@@ -302,6 +302,7 @@ const CLASS_SOURCE = {
   historical: ["Verified BOQs", "bg-emerald-50 text-emerald-700 ring-emerald-600/20"],
   feedback: ["Approved reviews", "bg-sky-50 text-sky-700 ring-sky-600/20"],
   manual: ["Engineer correction", "bg-violet-50 text-violet-700 ring-violet-600/20"],
+  context: ["Corrected from function", "bg-amber-50 text-amber-800 ring-amber-600/20"],
   item_master: ["Item Master", "bg-slate-50 text-slate-600 ring-slate-500/20"],
 };
 

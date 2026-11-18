@@ -95,7 +95,9 @@ def options():
         "embedding_backend": cfg.embedding_backend,
         "database": "postgresql" if cfg.database_url.startswith("postgres") else "sqlite",
         "defaults": {"confidence_threshold": cfg.default_confidence_threshold,
-                     "max_candidates": cfg.default_max_candidates},
+                     "max_candidates": cfg.default_max_candidates,
+                     "auto_approve": cfg.auto_approve_enabled, "auto_approve_threshold": cfg.auto_approve_threshold,
+                     "add_all_matches": cfg.add_all_matches},
     }
 
 
@@ -241,6 +243,9 @@ def search_items(uid: int, q: str = "", cost_sheet_type: str = "", types: str = 
     for word in q.split():
         pattern = f"%{word}%"
         stmt = stmt.where(or_(ItemMasterComponent.item_brief.ilike(pattern), ItemMasterComponent.item_no.ilike(pattern)))
+    blocked = list(jobs.excluded_items(uid))  # excluded records are never offered, whatever the search
+    if blocked:
+        stmt = stmt.where(ItemMasterComponent.item_no.notin_(blocked))
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = db.scalars(stmt.order_by(ItemMasterComponent.item_brief).limit(limit).offset(offset)).all()
     return {"total": total, "items": [
@@ -254,7 +259,8 @@ def item_detail(uid: int, item_no: str, db: Session = Depends(get_db)):
                                                       ItemMasterComponent.item_no == item_no))
     if row is None:
         raise HTTPException(404, f"{item_no} is not in the Item Master")
-    return {"item_no": row.item_no, "raw": {k: v for k, v in row.raw.items() if v != ""}}
+    return {"item_no": row.item_no, "raw": {k: v for k, v in row.raw.items() if v != ""},
+            "excluded": jobs.excluded_items(uid).get(item_no, "")}
 
 
 # ---- jobs ----
@@ -287,6 +293,12 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = De
             raise HTTPException(409, "Confirm the BOQ columns on the Upload page first. "
                                      "A description column is mandatory for AI matching.")
     config = body.model_dump(exclude={"boq_upload_id", "item_master_upload_id", "sheet", "carry_over"})
+    if config.get("auto_approve") is None:
+        config["auto_approve"] = cfg.auto_approve_enabled
+    if config.get("auto_approve_threshold") is None:
+        config["auto_approve_threshold"] = cfg.auto_approve_threshold
+    if config.get("add_all_matches") is None:
+        config["add_all_matches"] = cfg.add_all_matches
     carried = None
     if body.carry_over and boq.previous_upload_id:
         # A revision continues the latest run of an earlier version with the same scope, so
@@ -321,10 +333,15 @@ def get_job(jid: int, db: Session = Depends(get_db), user: User = Depends(curren
 
 @router.get("/jobs/{jid}/descriptions", response_model=list[s.DescriptionOut])
 def descriptions(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    job_for(db, user, jid)
+    job = job_for(db, user, jid)
     stmt = (select(BOQDescription).where(BOQDescription.job_id == jid).options(selectinload(BOQDescription.mappings))
             .order_by(BOQDescription.row_number))
-    return db.scalars(stmt).all()
+    rows = db.scalars(stmt).all()
+    blocked = jobs.excluded_items(job.item_master_upload_id)
+    for d in rows:
+        for m in d.mappings:
+            m.excluded = blocked.get(m.item_no, "")  # not stored: read from the Item Master every time
+    return rows
 
 
 @router.get("/jobs/{jid}/audit")
@@ -341,8 +358,24 @@ def audit(jid: int, db: Session = Depends(get_db), user: User = Depends(current_
 def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
     m = mapping_for(db, user, mid)
     _lock(db, m.description.job_id)
-    m.status = "approved"
-    _audit(db, m.description, "approve", user, m)
+    _refuse_excluded(db, m)
+    confirmed = m.approval == "auto"
+    m.status, m.approval = "approved", "manual"  # an engineer's approval (or confirmation of an auto one)
+    _audit(db, m.description, "confirm_auto" if confirmed else "approve", user, m)
+    knowledge.sync_feedback(db, m.description)
+    _save(db, m.description.job_id, user)
+    return m
+
+
+@router.post("/mappings/{mid}/reopen", response_model=s.MappingOut)
+def reopen(mid: int, db: Session = Depends(get_db), user: User = Depends(require("mapping:approve"))):
+    """Undo an approval (automatic or by an engineer) or a rejection: back to the review queue."""
+    m = mapping_for(db, user, mid)
+    _lock(db, m.description.job_id)
+    before = f"{m.status}{' (auto)' if m.approval == 'auto' else ''}"
+    m.status, m.approval = "review", ""
+    m.review_reasons = list(dict.fromkeys([*(m.review_reasons or []), "Reopened by an engineer"]))
+    _audit(db, m.description, "reopen", user, m, before=before)
     knowledge.sync_feedback(db, m.description)
     _save(db, m.description.job_id, user)
     return m
@@ -352,8 +385,9 @@ def approve(mid: int, db: Session = Depends(get_db), user: User = Depends(requir
 def incorrect(mid: int, body: s.MarkIncorrect, db: Session = Depends(get_db), user: User = Depends(require("mapping:edit"))):
     m = mapping_for(db, user, mid)
     _lock(db, m.description.job_id)
-    m.status = "incorrect"
-    _audit(db, m.description, "mark_incorrect", user, m, note=body.note)
+    was = m.approval
+    m.status, m.approval = "incorrect", ""
+    _audit(db, m.description, "mark_incorrect", user, m, note=body.note, **({"was": "auto_approved"} if was == "auto" else {}))
     knowledge.sync_feedback(db, m.description)
     _save(db, m.description.job_id, user)
     return m
@@ -372,10 +406,21 @@ def remove(mid: int, db: Session = Depends(get_db), user: User = Depends(require
     return {"ok": True}
 
 
+def _refuse_excluded(db, m: ComponentMapping) -> None:
+    """An excluded component can be removed or replaced, never approved or kept."""
+    job = db.get(ProcessingHistory, m.description.job_id)
+    why = jobs.excluded_items(job.item_master_upload_id).get(m.item_no)
+    if why:
+        raise HTTPException(409, f"{m.item_no} is excluded ({why}). Remove it or replace it with an eligible "
+                                 "component; it cannot be approved or exported.")
+
+
 def _master(db_job: ProcessingHistory, item_no: str):
     c = jobs.indexes_for(db_job.item_master_upload_id).by_no.get(item_no)
     if c is None:
         raise HTTPException(400, f"{item_no} is not in the Item Master")
+    if c.excluded:
+        raise HTTPException(400, f"{item_no} is excluded ({c.excluded}) and cannot be added or used as a replacement")
     if not c.cost_sheet_type:
         raise HTTPException(400, f"{item_no} has a blank Cost Sheet Type in the Item Master; fix the master first")
     if c.cost_sheet_type not in db_job.config["cost_sheet_types"]:
@@ -431,10 +476,14 @@ def approve_all(did: int, db: Session = Depends(get_db), user: User = Depends(re
     desc = description_for(db, user, did)
     _lock(db, desc.job_id)
     _require_eligible(desc)
+    blocked = jobs.excluded_items(db.get(ProcessingHistory, desc.job_id).item_master_upload_id)
     for m in desc.mappings:
-        if m.status == "pending":
-            m.status = "approved"
+        if m.status == "pending" and m.item_no not in blocked:  # an excluded one is never approved in bulk
+            m.status, m.approval = "approved", "manual"
             _audit(db, desc, "approve", user, m, bulk=True)
+        elif m.status == "approved" and m.approval == "auto":  # the line was checked as a whole
+            m.approval = "manual"
+            _audit(db, desc, "confirm_auto", user, m, bulk=True)
     knowledge.sync_feedback(db, desc)
     _save(db, desc.job_id, user)
     return desc
@@ -446,6 +495,7 @@ def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user
     remembered as feedback for future runs; the Item Master's own value is kept alongside."""
     m = mapping_for(db, user, mid)
     _lock(db, m.description.job_id)
+    _refuse_excluded(db, m)
     job = db.get(ProcessingHistory, m.description.job_id)
     if body.cost_sheet_type not in REGISTRY or body.cost_sheet_type not in job.config["cost_sheet_types"]:
         raise HTTPException(400, f"'{body.cost_sheet_type}' is not one of this run's Cost Sheet Types. "
@@ -455,7 +505,7 @@ def reclassify(mid: int, body: s.Reclassify, db: Session = Depends(get_db), user
         m.cost_sheet_type = body.cost_sheet_type
         m.classification_source = "manual"
         m.classification_note = (f"Corrected from {previous} by an engineer" + (f": {body.note}" if body.note else ""))
-    m.status = "approved"
+    m.status, m.approval = "approved", "manual"
     _audit(db, m.description, "reclassify", user, m, before=previous, after=body.cost_sheet_type, note=body.note)
     knowledge.sync_feedback(db, m.description)
     _save(db, m.description.job_id, user)

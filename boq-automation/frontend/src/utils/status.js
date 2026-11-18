@@ -8,15 +8,19 @@ export function lineStatus(d) {
   const ms = live(d);
   if (d.status === "scope_review" && !ms.length) return "scope_review";
   if (!ms.length) return "unmatched";
-  if (ms.every((m) => m.status === "approved")) return d.unmatched.length || d.flagged ? "review" : "approved";
+  if (ms.every((m) => m.status === "approved")) return d.flagged ? "review" : d.unmatched.length ? "partial" : "approved";
   if (d.flagged || d.unmatched.length || ms.some((m) => m.status === "review")) return "review";
   return "matched";
 }
 
 export function componentStatus(m) {
   if (m.status === "incorrect") return "rejected";
+  if (m.status === "approved" && m.approval === "auto") return "auto_approved";
   return m.status;
 }
+
+/** Needs a human: anything not fully approved, flagged or with a gap. The exceptions queue. */
+export const needsReview = (d) => inScope(d) && lineStatus(d) !== "approved";
 
 export const inScope = (d) => !["skipped", "mapped", "incomplete", "zero"].includes(d.status);
 /** Skipped because its own unit or quantity is missing or invalid: never gets components. */

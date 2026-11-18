@@ -27,6 +27,11 @@ class Component:
     install_like: bool = False
     # Set when verified knowledge gives this record a different Cost Sheet Type than the master.
     master_cost_sheet_type: str | None = None
+    # Why this record may never be suggested or used ("" = eligible). Set by exclusions.mark.
+    excluded: str = ""
+    # Set when the record's own wording contradicts its master Cost Sheet Type and it is filed under
+    # the type its function says instead (see contextual_type). Never set over verified knowledge.
+    type_note: str = ""
 
     @property
     def original_cost_sheet_type(self) -> str:
@@ -88,6 +93,37 @@ def enrich(c: Component) -> None:
 def reclassified(c: Component, cost_sheet_type: str) -> Component:
     """A copy of c filed under another Cost Sheet Type; the master's value is remembered."""
     return replace(c, cost_sheet_type=cost_sheet_type, master_cost_sheet_type=c.original_cost_sheet_type)
+
+
+# Wording that makes a record installation work: "FIXING CPVC DRAIN PIPE 25 MM", "INSTALLATION OF
+# FCU", "LAYING CHARGES". Not "FIXING CLAMP" or "INSTALLATION KIT": those are things one supplies.
+# (Canonical text: FIXING and ERECTION already read as INSTALLATION.)
+_INSTALL_WORK_RE = re.compile(
+    r"^(?:INSTALLATION|LAYING)\b(?!\s+(?:CLAMPS?|KITS?|ACCESSOR\w*|MATERIALS?|HARDWARE|BOLTS?|"
+    r"SCREWS?|BRACKETS?|SUPPORTS?|STANDS?|FRAMES?|PLATES?)\b)"
+    r"|\b(?:INSTALLATION|LAYING) (?:OF|CHARGES?|WORK|LABOU?R)\b")
+
+
+def contextual_type(c: Component) -> tuple[str, str] | None:
+    """(type, note) when the record's function contradicts its master Cost Sheet Type: installation
+    work filed under a supply type is the same group's installation type. None when it agrees."""
+    from app.core.cost_sheets import REGISTRY, type_for
+
+    t = REGISTRY.get(c.cost_sheet_type)
+    if t is None or t.activity != "supply" or not _INSTALL_WORK_RE.search(c.canon_brief):
+        return None
+    target = type_for(t.group, "installation")
+    if not target:
+        return None
+    return target, (f"The Item Master files it as {c.cost_sheet_type}, but it is installation work "
+                    f"(\"{c.item_brief}\"); treated as {target} for this mapping. Confirm before approving.")
+
+
+def contextually_reclassified(c: Component) -> Component:
+    found = contextual_type(c)
+    if found is None:
+        return c
+    return replace(reclassified(c, found[0]), type_note=found[1])
 
 
 def read_item_master(path: str | Path, sheet: str | None = None) -> list[Component]:

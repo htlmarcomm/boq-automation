@@ -23,7 +23,7 @@ INSTALL_RE = re.compile(r"\bINSTALL(?:ATION|ING|ED)?\b|\bFIXING\b|\bLAYING\b|\bE
 # Clause wording that describes workmanship, not a selectable component.
 PROCESS_RE = re.compile(
     r"\b(CLAMPS?|SUPPORTS?|HANGERS?|PAINT|PRIMER|COATS?|TESTING|VACCUM\w*|VACUUM\w*|CHARGING|WORKS?|"
-    r"LABOU?RS?|HELP|ETC|ACCESSORIES|HARDWARE|CONSUMABLES?)\b")
+    r"LABOU?RS?|HELP|ETC|ACCESSORIES|HARDWARE|CONSUMABLES?|ADHESIVES?|COMPOUNDS?|GLASS CLOTH|CLOTH|SEALANTS?|TAPES?)\b")
 # "...shall be properly clamped along with refrigerant piping": a fixing reference, not a component.
 FIXING_BEFORE_RE = re.compile(r"\b(CLAMP\w*|SUPPORT\w*|FIXED|ROUTED|LAID|RUN|TIED|SECURED|ALIGNED)\W*$")
 ACTIVITY_WORDS = re.compile(r"\b(SUPPLY(ING)?|INSTALL(ATION|ING|ED)?|FIXING|LAYING|ERECT(ION|ING)|TESTING|COMMISSIONING"
@@ -259,10 +259,54 @@ def build_requirement(line: SalesLine) -> Requirement:
     return req
 
 
+_PIPE_CONTEXT_RE = re.compile(r"\bPIPE\b|\bTUBE\b|\bGAS\b.*\bLIQUID\b|\bLIQUID\b.*\bGAS\b")
+_REFRIGERANT_CONTEXT_RE = re.compile(r"\bREFRIGERA|\bCOPPER\b|\bACR\b|\bVRV\b|\bGAS\b.*\bLIQUID\b|\bLIQUID\b.*\bGAS\b")
+_SIZE_TEXT_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:MM\b\.?|M\.M\b)?\s*(?:DIA\b\.?|DIAMETER\b|OD\b)?|\bDIA\b\.?")
+
+
+def _pipe_pair(req: Requirement, head: str) -> list[tuple[str, Attrs, str]] | None:
+    """A piping line that states several diameters ("41.3 mm dia 19.1 mm dia" under "Gas Liquid")
+    asks for one pipe per diameter: verified BOQs map it to a gas pipe and a liquid pipe. Returns
+    (subject, attrs, label) per diameter, or None for an ordinary line."""
+    a = req.attrs
+    if len(a.sizes) < 2 or a.dims or a.models or a.capacity:
+        return None
+    around = " ".join(canon(t) for t in [req.text, *req.context[:2]])
+    if not _PIPE_CONTEXT_RE.search(around):
+        return None
+    refrigerant = bool(_REFRIGERANT_CONTEXT_RE.search(around)) and "DRAIN" not in a.services
+    paired = refrigerant and len(a.sizes) == 2 and re.search(r"\bGAS\b", around) and re.search(r"\bLIQUID\b", around)
+    base = _SIZE_TEXT_RE.sub(" ", re.sub(r"\b(?:GAS|LIQUID)\b", " ", head))
+    base = re.sub(r"\s+", " ", base).strip(" -,/")
+    if not re.search(r"\bPIPE|\bTUBE", base):
+        base = f"{'REFRIGERANT ' if refrigerant else ''}PIPE {base}".strip()
+    out = []
+    for size in sorted(a.sizes, reverse=True):
+        attrs = Attrs.load(a.dump())
+        attrs.sizes, attrs.soft_sizes = {size}, set()
+        role = ("GAS" if size == max(a.sizes) else "LIQUID") if paired else ""
+        if role:
+            attrs.roles = {role}
+        if refrigerant and not attrs.services:
+            attrs.services = attrs.service_fit = {"REFRIGERANT"}
+        subject = f"{base} {role} {size:g} MM".replace("  ", " ")
+        out.append((subject, attrs, f"{role.title() + ' pipe' if role else 'Pipe'} {size:g} mm"))
+    return out
+
+
 def _scope_items(req: Requirement, head: str, additional: list[str]) -> list[ScopeItem]:
     spec = strip_activity(canon(req.specification)) if req.specification else ""
     items: list[ScopeItem] = []
-    subjects = [(head, "Explicit", req.attrs, True)]
+    pair = _pipe_pair(req, head)
+    if pair:
+        for subject, attrs, label in pair:
+            for activity in req.activities:
+                query = f"INSTALLATION OF {subject}" if activity == "installation" else subject
+                items.append(ScopeItem(label=label, query=query, activity=activity, selection_type="Explicit",
+                                       head_tokens=head_noun_tokens(subject), attrs=attrs, is_head=True))
+        subjects = []
+    else:
+        subjects = [(head, "Explicit", req.attrs, True)]
     for extra in additional:
         text = f"{extra} {spec}".strip() if spec and spec not in extra else extra
         subjects.append((text, "Explicit", extract_attrs(text), False))

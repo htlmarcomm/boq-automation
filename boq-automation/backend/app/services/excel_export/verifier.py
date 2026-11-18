@@ -36,6 +36,10 @@ def verify_export(source: str | Path, output: str | Path, sheet: str, info: dict
     Returns {ok, checks, errors}."""
     errors: list[str] = []
     checks: dict[str, object] = {}
+    for e in info["expected"]:  # whatever the exporter was given, an excluded component never ships
+        m = item_master.get(e["item_no"])
+        if m is not None and getattr(m, "excluded", ""):
+            errors.append(f"{e['item_no']} is excluded ({m.excluded}) and must not appear in the BOQ")
     if allowed_types is not None:
         for e in info["expected"]:
             if e["cost_sheet_type"] not in allowed_types:

@@ -38,6 +38,10 @@ class BoqRow:
     extra: str = ""  # specification rows under a line in a generic BOQ ("Make: Daikin")
     qty_raw: str = ""  # the quantity cell exactly as written, for messages
     qty_state: str = "valid"  # valid | zero | missing | invalid (see eligibility.py)
+    # Generic BOQs only: the sheet row of the heading this row sits under (0: top level), and the
+    # specification rows folded into a line, each exactly as written.
+    parent_row: int = 0
+    specs: list[str] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -283,6 +287,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                      class_name="", item_no="", qty_raw=_s(qty_cell), qty_state=qty_state)
         rows.append(row)
         if is_line:
+            row.parent_row = stack[-1][1].row if stack else 0
             line = SalesLine(row=row, ancestors=[a for _, a, _ in reversed(stack)], last_row=r)
             # Older exports listed the components in cells on the item's own row.
             for no in [x.strip() for x in mapped.splitlines() if x.strip()]:
@@ -294,6 +299,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             continue
         if last_line is not None and prev_kind in ("line", "spec") and SPEC_RE.match(desc):
             last_line.row.extra = f"{last_line.row.extra}; {desc}".strip("; ")
+            last_line.row.specs.append(desc)
             last_line.last_row = r  # components go below the item's specification rows
             prev_kind = "spec"
             continue
@@ -310,6 +316,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                 level = stack[-1][0] if stack else 1
         while stack and stack[-1][0] >= level:
             stack.pop()
+        row.parent_row = stack[-1][1].row if stack else 0
         stack.append((level, row, _serial_level(serial) is not None or _is_title(desc)))
         prev_kind = "heading"
 

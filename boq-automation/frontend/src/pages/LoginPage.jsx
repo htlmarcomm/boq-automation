@@ -38,7 +38,7 @@ export default function LoginPage() {
         <div className="mb-7 flex items-center gap-2.5">
           <div className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 text-[13px] font-bold text-white shadow-sm">BQ</div>
           <div className="leading-tight">
-            <div className="text-[15px] font-semibold text-slate-900">BOQ Mapping</div>
+            <div className="text-[15px] font-semibold text-slate-900">BOQForage</div>
             <div className="text-xs text-slate-500">Component automation</div>
           </div>
         </div>

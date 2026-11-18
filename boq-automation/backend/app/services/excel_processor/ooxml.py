@@ -82,15 +82,27 @@ class XlsxPackage:
             for info in self.infos:  # keeps original part order; [Content_Types] stays first
                 if info.filename in self.parts:
                     z.writestr(info.filename, self.parts[info.filename])
+            known = {i.filename for i in self.infos}
+            for name, data in self.parts.items():  # parts an edit added
+                if name not in known:
+                    z.writestr(name, data)
+
+
+SST_PART = "xl/sharedStrings.xml"
+SST_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
+SST_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"
 
 
 class SharedStrings:
-    """Append-only view of sharedStrings.xml; existing indexes never move."""
+    """Append-only view of sharedStrings.xml; existing indexes never move. A workbook without
+    one (all text inline, or no text) gets one on flush."""
 
     def __init__(self, pkg: XlsxPackage):
         self.pkg = pkg
-        self.xml = pkg.text("xl/sharedStrings.xml")
-        root = etree.fromstring(pkg.parts["xl/sharedStrings.xml"])
+        self.created = SST_PART not in pkg.parts
+        self.xml = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                    f'<sst xmlns="{NS}" count="0" uniqueCount="0"></sst>') if self.created else pkg.text(SST_PART)
+        root = etree.fromstring(self.xml.encode("utf-8"))
         self.count = 0
         self.index: dict[str, int] = {}
         for i, si in enumerate(root):
@@ -112,7 +124,8 @@ class SharedStrings:
         return i
 
     def flush(self) -> None:
-        extra = "".join(f'<si><t xml:space="preserve">{escape(t)}</t></si>' for t in self.added)
+        # A carriage return is written as a character reference: XML parsers drop a literal one.
+        extra = "".join(f'<si><t xml:space="preserve">{escape(t, {chr(13): "&#13;"})}</t></si>' for t in self.added)
         xml = self.xml.replace("</sst>", extra + "</sst>")
 
         def bump(m: re.Match) -> str:
@@ -122,7 +135,19 @@ class SharedStrings:
 
         head_end = xml.index(">", xml.index("<sst"))
         head = re.sub(r'\b(uniqueCount|count)="(\d+)"', bump, xml[:head_end])
-        self.pkg.set_text("xl/sharedStrings.xml", head + xml[head_end:])
+        self.pkg.set_text(SST_PART, head + xml[head_end:])
+        if self.created:
+            ct = self.pkg.text("[Content_Types].xml")
+            if f"/{SST_PART}" not in ct:
+                self.pkg.set_text("[Content_Types].xml", ct.replace(
+                    "</Types>", f'<Override PartName="/{SST_PART}" ContentType="{SST_TYPE}"/></Types>'))
+            rels = self.pkg.text("xl/_rels/workbook.xml.rels")
+            if SST_REL not in rels:
+                rid = max((int(n) for n in re.findall(r'Id="rId(\d+)"', rels)), default=0) + 1
+                self.pkg.set_text("xl/_rels/workbook.xml.rels", rels.replace(
+                    "</Relationships>", f'<Relationship Id="rId{rid}" Type="{SST_REL}" Target="sharedStrings.xml"/>'
+                                        "</Relationships>"))
+            self.created = False
 
 
 @dataclass

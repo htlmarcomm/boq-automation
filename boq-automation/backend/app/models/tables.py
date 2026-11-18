@@ -147,6 +147,10 @@ class ItemMasterUpload(Base):
     error: Mapped[str | None] = mapped_column(Text)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # One Item Master is used by every BOQ (services/item_master/store.py): the current one. Identical
+    # files are recognised by their content hash and never stored twice.
+    sha256: Mapped[str] = mapped_column(String(64), default="", index=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ItemMasterComponent(Base):
@@ -280,6 +284,22 @@ class ExportRecord(Base):
     verification: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
+
+
+class KytesExport(Base):
+    """A final BOQ written into the Kytes BOQ Import template from a run's reviewed mappings.
+    Only a file whose read-back validation passed is kept (path); a failed one is deleted."""
+    __tablename__ = "kytes_exports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("processing_history.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20))  # verified failed
+    path: Mapped[str | None] = mapped_column(Text)
+    template_name: Mapped[str] = mapped_column(String(300), default="")
+    template_sha256: Mapped[str] = mapped_column(String(64), default="")
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    validation: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class HistoricalScan(Base):
     """One scan of a folder of historical BOQs: the inventory it found and the progress of

@@ -25,11 +25,13 @@ class ItemMasterUploadOut(ORM):
     status: str
     error: str | None
     created_at: datetime
+    is_current: bool = False
+    duplicate: bool = False  # this file was already stored; nothing new was saved
 
 
 class JobCreate(BaseModel):
     boq_upload_id: int
-    item_master_upload_id: int
+    item_master_upload_id: int | None = None  # None: the current Item Master
     sheet: str | None = None
     cost_sheet_types: list[str] = Field(min_length=1)
     confidence_threshold: int = Field(default=75, ge=0, le=100)
@@ -239,4 +241,14 @@ class ExportOut(ORM):
     status: str
     summary: dict
     verification: dict
+    created_at: datetime
+
+
+class KytesExportOut(ORM):
+    id: int
+    job_id: int
+    status: str
+    template_name: str
+    summary: dict
+    validation: dict
     created_at: datetime

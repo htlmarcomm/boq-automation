@@ -1,4 +1,4 @@
-# BOQ Component Mapping
+# BOQForage
 
 Maps BOQ lines to Item Master components, learns from verified historical BOQs and review decisions, lets engineers review every choice, and writes approved components into a copy of the original workbook with its macros and formatting intact.
 

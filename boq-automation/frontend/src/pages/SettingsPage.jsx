@@ -1,5 +1,6 @@
 import { useWork } from "../context/WorkContext";
 import { engineName, PageHeader, Spinner } from "../components/ui";
+import ItemMasterCard from "../components/ItemMasterCard";
 
 export default function SettingsPage() {
   const { options } = useWork();
@@ -24,6 +25,7 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Settings" subtitle="Server configuration. Change these in backend/.env and restart the backend." />
       <div className="space-y-5">
+        <ItemMasterCard />
         {groups.map(([title, rows]) => (
           <section key={title} className="card max-w-3xl">
             <h2 className="border-b border-slate-100 px-6 py-3.5 text-sm font-semibold">{title}</h2>

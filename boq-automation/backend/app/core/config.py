@@ -23,6 +23,8 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/boq.db"
     storage_dir: Path = Path("./data/storage")
+    # Kytes BOQ Import template (.xlsm) used when none was uploaded on the Export page.
+    kytes_template_path: str = ""
 
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-opus-5-5"

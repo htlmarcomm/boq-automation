@@ -64,8 +64,9 @@ def sha256(content: bytes) -> str:
 
 
 def latest_master(db) -> ItemMasterUpload | None:
-    return db.scalar(select(ItemMasterUpload).where(ItemMasterUpload.status == "ready")
-                     .order_by(ItemMasterUpload.id.desc()))
+    """The Item Master every BOQ uses (see item_master/store.py)."""
+    from app.services.item_master import store
+    return store.current(db)
 
 
 def _master_types(db, upload_id: int | None) -> dict[str, tuple[str, str]]:

@@ -105,6 +105,9 @@ export const api = {
 
   itemMasters: () => get("/uploads/item-master"),
   uploadItemMaster: (f, p) => upload("/uploads/item-master", f, p),
+  itemMasterCurrent: () => get("/item-master/current"),
+  itemMasterUnused: () => get("/item-master/unused"),
+  cleanupItemMasters: () => post("/item-master/cleanup"),
   searchItems: (id, q, cost_sheet_type = "", limit = 50, offset = 0, types = []) =>
     get(`/item-master/${id}/search`, { q, cost_sheet_type, limit, offset, types: types.join(",") }),
   itemDetail: (id, itemNo) =>
@@ -176,6 +179,13 @@ export const api = {
   exportJob: (id) => post(`/jobs/${id}/export`),
   exports: (projectId) => get("/exports", { project_id: projectId ?? undefined }),
   download: (id, kind) => download(`/exports/${id}/download/${kind}`, `export-${id}-${kind}.xlsx`),
+
+  kytesTemplate: () => get("/kytes/template"),
+  uploadKytesTemplate: (f, p) => upload("/kytes/template", f, p),
+  generateKytes: (jobId) => post(`/jobs/${jobId}/kytes`),
+  kytesExports: (jobId) => get(`/jobs/${jobId}/kytes`),
+  kytesPreview: (id) => get(`/kytes-exports/${id}/preview`),
+  downloadKytes: (id) => download(`/kytes-exports/${id}/download`, `kytes-boq-${id}.xlsm`),
 
   roles: () => get("/roles"),
   users: () => get("/users"),

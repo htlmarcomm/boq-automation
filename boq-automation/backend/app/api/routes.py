@@ -16,10 +16,12 @@ from app.core.cost_sheets import REGISTRY
 from app.database.session import get_db
 from app.models.tables import (
     BOQDescription, BOQUpload, ComponentMapping, ExportRecord, HistoricalBOQ, HistoricalScan, ItemMasterComponent,
-    ItemMasterUpload, KnowledgeComponent, KnowledgeParent, MappingApproval, ProcessingHistory, User,
+    ItemMasterUpload, KnowledgeComponent, KnowledgeParent, KytesExport, MappingApproval, ProcessingHistory, User,
 )
 from app.schemas import api as s
-from app.services import jobs, projects
+from app.services import jobs, kytes_service, projects
+from app.services.item_master import store as item_master_store
+from app.services.excel_export import kytes
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
 from app.services.boq_parser.parser import parse_boq, parse_generic
 from app.services.excel_processor.workbook import WorkbookError, inspect_boq, open_values, preview_sheet
@@ -215,9 +217,19 @@ def boq_preview(uid: int, sheet: str | None = None, db: Session = Depends(get_db
 @router.post("/uploads/item-master", response_model=s.ItemMasterUploadOut)
 async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...), db: Session = Depends(get_db),
                              user: User = Depends(require("item_master:manage"))):
+    """Replace the Item Master every BOQ uses. The same file again is recognised by its content and
+    not stored a second time; it simply becomes the current one again."""
     content, name = await _read_excel(file, (".xlsx",))
+    digest = item_master_store.sha256_bytes(content)
+    same = item_master_store.find_same(db, digest)
+    if same is not None:
+        if same.status == "ready":
+            item_master_store.make_current(db, same)
+            db.commit()
+        return {**s.ItemMasterUploadOut.model_validate(same).model_dump(), "duplicate": True}
     path = jobs.store_upload(content, "item_master", name)
-    row = ItemMasterUpload(filename=name, stored_path=str(path), size_bytes=len(content), uploaded_by=user.id)
+    row = ItemMasterUpload(filename=name, stored_path=str(path), size_bytes=len(content), uploaded_by=user.id,
+                           sha256=digest)
     db.add(row)
     db.commit()
     tasks.add_task(jobs.ingest_item_master, row.id)
@@ -227,7 +239,33 @@ async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...
 @router.get("/uploads/item-master", response_model=list[s.ItemMasterUploadOut],
             dependencies=[Depends(require("item_master:view"))])
 def list_item_master(db: Session = Depends(get_db)):
-    return db.scalars(select(ItemMasterUpload).order_by(ItemMasterUpload.id.desc()).limit(50)).all()
+    """The current Item Master first, then one being read (if any). Older ones are not offered."""
+    cur = item_master_store.current(db)
+    reading = db.scalars(select(ItemMasterUpload).where(ItemMasterUpload.status == "processing")
+                         .order_by(ItemMasterUpload.id.desc())).all()
+    return ([cur] if cur else []) + [r for r in reading if not cur or r.id != cur.id]
+
+
+@router.get("/item-master/current", response_model=s.ItemMasterUploadOut | None,
+            dependencies=[Depends(require("item_master:view"))])
+def current_item_master(db: Session = Depends(get_db)):
+    return item_master_store.current(db)
+
+
+@router.get("/item-master/unused", dependencies=[Depends(require("item_master:manage"))])
+def unused_item_masters(db: Session = Depends(get_db)):
+    """Older Item Master uploads no run uses: what a cleanup would remove."""
+    cur = item_master_store.current(db)
+    return item_master_store.describe(db, item_master_store.unused(db, cur.id if cur else None))
+
+
+@router.post("/item-master/cleanup", dependencies=[Depends(require("item_master:manage"))])
+def cleanup_item_masters(db: Session = Depends(get_db)):
+    """Remove every Item Master upload that is not current and that no run uses."""
+    cur = item_master_store.current(db)
+    if cur is None:
+        raise HTTPException(409, "There is no current Item Master; nothing is removed")
+    return item_master_store.remove(db, item_master_store.unused(db, cur.id), get_settings().storage_dir)
 
 
 @router.get("/item-master/{uid}/search", dependencies=[Depends(require("item_master:view"))])
@@ -279,9 +317,12 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = De
     if project.current_upload_id != boq.id:
         raise HTTPException(409, f"This is not the project's current BOQ version. Open version "
                                  f"{db.get(BOQUpload, project.current_upload_id).version} instead.")
-    im = db.get(ItemMasterUpload, body.item_master_upload_id)
+    im = (db.get(ItemMasterUpload, body.item_master_upload_id) if body.item_master_upload_id
+          else item_master_store.current(db))
     if im is None:
-        raise HTTPException(404, "Upload not found")
+        raise HTTPException(409 if not body.item_master_upload_id else 404,
+                            "No Item Master yet. An administrator uploads it once in Settings."
+                            if not body.item_master_upload_id else "Upload not found")
     if im.status != "ready":
         raise HTTPException(409, f"Item Master is {im.status}")
     layout = jobs.boq_layout(boq, body.sheet or boq.selected_sheet)
@@ -653,6 +694,60 @@ def download(eid: int, kind: str, db: Session = Depends(get_db), user: User = De
         raise HTTPException(404, "Export file not found")
     return FileResponse(resolved, filename=resolved.name, headers={"Cache-Control": "no-store"})
 
+
+
+# ---- final BOQ in the Kytes BOQ Import template ----
+@router.get("/kytes/template")
+def kytes_template():
+    return kytes_service.template_status()
+
+
+@router.post("/kytes/template")
+async def upload_kytes_template(file: UploadFile = File(...), user: User = Depends(require("settings:manage"))):
+    content, name = await read_excel(file, (".xlsm", ".xlsx"))
+    try:
+        return kytes_service.save_template(content, name, user.id)
+    except kytes.KytesError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.post("/jobs/{jid}/kytes", response_model=s.KytesExportOut)
+def generate_kytes(jid: int, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
+    job = job_for(db, user, jid)
+    _lock(db, job.id)
+    if job.status != "completed":
+        raise HTTPException(409, f"Mapping is {job.status}; the Kytes BOQ is generated from a completed run")
+    return kytes_service.generate(db, job, user.id)
+
+
+@router.get("/jobs/{jid}/kytes", response_model=list[s.KytesExportOut])
+def kytes_exports(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    job_for(db, user, jid)
+    return db.scalars(select(KytesExport).where(KytesExport.job_id == jid).order_by(KytesExport.id.desc())).all()
+
+
+def _kytes_file(db, user: User, kid: int) -> Path:
+    rec = db.get(KytesExport, kid)
+    if rec is None:
+        raise HTTPException(404, "Kytes BOQ not found")
+    job_for(db, user, rec.job_id)  # 404 unless the user may open the project
+    if rec.status != "verified" or not rec.path:
+        raise HTTPException(404, "This Kytes BOQ failed validation and has no file")
+    resolved, storage = Path(rec.path).resolve(), get_settings().storage_dir.resolve()
+    if not resolved.is_relative_to(storage) or not resolved.is_file():
+        raise HTTPException(404, "Kytes BOQ file not found")
+    return resolved
+
+
+@router.get("/kytes-exports/{kid}/preview")
+def kytes_preview(kid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return kytes_service.preview(_kytes_file(db, user, kid))
+
+
+@router.get("/kytes-exports/{kid}/download")
+def kytes_download(kid: int, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
+    path = _kytes_file(db, user, kid)
+    return FileResponse(path, filename=path.name, headers={"Cache-Control": "no-store"})
 
 # ---- workflow progress (sidebar) ----
 @router.get("/progress")

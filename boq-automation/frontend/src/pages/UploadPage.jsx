@@ -60,7 +60,9 @@ export default function UploadPage() {
   useEffect(() => { api.boqUploads(project?.id).then(setBoqs).catch((e) => setError(errorText(e))); loadMasters(); }, [boqId]); // eslint-disable-line
 
   const boq = boqs.find((u) => u.id === boqId) ?? null;
-  const master = masters.find((u) => u.id === masterId) ?? null;
+  // The one Item Master every BOQ uses (the server lists the current one first).
+  const master = masters.find((u) => u.id === masterId) ?? masters.find((u) => u.is_current) ?? masters[0] ?? null;
+  useEffect(() => { if (master && master.id !== masterId && master.status === "ready") setMasterId(master.id); }, [master?.id, master?.status]); // eslint-disable-line
 
   useEffect(() => { // an Item Master is parsed in the background after upload
     if (master?.status !== "processing") return;
@@ -85,10 +87,6 @@ export default function UploadPage() {
         const lay = layoutOf(u);
         if (lay?.needs_mapping) { setMapping(true); notify(`${u.filename} uploaded. Please confirm its columns.`); }
         else notify(`${u.filename} uploaded. Worksheet "${u.selected_sheet}" will be processed.`);
-      } else {
-        const u = await api.uploadItemMaster(f, setProgress);
-        setMasters([u, ...masters]); setMasterId(u.id);
-        notify(`${u.filename} uploaded. Reading its records…`);
       }
       setReplacing(null);
       refreshProgress();
@@ -106,7 +104,7 @@ export default function UploadPage() {
     <>
       <PageHeader eyebrow={project ? undefined : "Step 1"} title={project ? "Setup" : "Upload files"} subtitle="Your originals are never modified; the app works on copies."
         action={<button className="btn btn-primary" disabled={!ready} onClick={() => navigate(to("/mapping"))}>Continue to mapping <ArrowRight size={15} /></button>} />
-      <Guide id="upload">Upload the BOQ to map and the Item Master. Completed, verified BOQs go to the <Link className="font-medium underline" to="/knowledge">knowledge base</Link> instead,
+      <Guide id="upload">Upload the BOQ to map; it is matched against the one Item Master set in Settings. Completed, verified BOQs go to the <Link className="font-medium underline" to="/knowledge">knowledge base</Link> instead,
         where they guide future mappings.</Guide>
       <ErrorNote text={error} />
 
@@ -137,19 +135,15 @@ export default function UploadPage() {
           )}
         </Panel>
 
-        <Panel icon={<Library size={18} />} title="Item Master" text="Item Nos and descriptions come only from here. Its Cost Sheet Types apply unless verified BOQs say otherwise.">
-          {master && replacing !== "master" ? (
+        <Panel icon={<Library size={18} />} title="Item Master" text="One Item Master is used for every BOQ. Item Nos and descriptions come only from it.">
+          {master ? (
             <FileSummary name={master.filename} status={master.status}
-              meta={master.status === "ready" ? `${mb(master.size_bytes)} · ${master.record_count.toLocaleString()} records` : master.status === "failed" ? master.error ?? "Could not be read" : "Reading records…"}
-              action={<button className="btn btn-ghost btn-sm" onClick={() => setReplacing("master")}>Change</button>} />
+              meta={master.status === "ready" ? `${mb(master.size_bytes)} · ${master.record_count.toLocaleString()} records`
+                : master.status === "failed" ? master.error ?? "Could not be read" : "Reading records…"} />
           ) : (
-            <>
-              {canManageMaster ? <FileDrop accept=".xlsx" label="Drop the Item Master here, or browse" hint=".xlsx" busy={busy === "master"} progress={progress} onFile={(f) => upload("master", f)} />
-                : <p className="text-sm text-slate-500">Choose the Item Master to use. Only administrators upload new versions.</p>}
-              <Previous items={masters} value={masterId} onPick={(id) => { setMasterId(id); setReplacing(null); }}
-                label={(u) => `${u.filename} (#${u.id}, ${u.record_count.toLocaleString()} records)`} />
-            </>
+            <p className="text-sm text-amber-800">No Item Master yet. {canManageMaster ? "Upload it once in Settings." : "An administrator uploads it once in Settings."}</p>
           )}
+          {canManageMaster && <p className="text-[13px] text-slate-500">To replace it for all BOQs, go to <Link className="font-medium underline" to="/settings">Settings</Link>.</p>}
         </Panel>
       </div>
 

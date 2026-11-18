@@ -20,7 +20,7 @@ export default function AppLayout() {
       <div className="flex items-center gap-2.5 px-5 pb-6 pt-5">
         <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 text-[13px] font-bold text-white shadow-sm">BQ</div>
         <div className="leading-tight">
-          <div className="text-[14px] font-semibold text-slate-900">BOQ Mapping</div>
+          <div className="text-[14px] font-semibold text-slate-900">BOQForage</div>
           <div className="text-xs text-slate-500">Component automation</div>
         </div>
       </div>

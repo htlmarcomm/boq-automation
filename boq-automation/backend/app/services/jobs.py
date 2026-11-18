@@ -18,6 +18,7 @@ from app.models.tables import (
 )
 from app.services import projects
 from app.services.item_master import exclusions
+from app.services.item_master import store as item_master_store
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
 from app.services.ai_matching.providers import AI_MODES
 from app.services.ai_matching.requirements import build_requirement, precedent_key
@@ -95,6 +96,7 @@ def ingest_item_master(upload_id: int) -> None:
             upload.record_count = len(batch)
             upload.quality = data_quality(components)
             upload.status = "ready"
+            item_master_store.make_current(db, upload)  # the newest Item Master is the one every BOQ uses
         except Exception as e:  # surfaced to the user on the upload record
             log.exception("Item Master ingest failed")
             db.rollback()
@@ -103,6 +105,11 @@ def ingest_item_master(upload_id: int) -> None:
         db.commit()
         ready = upload.status == "ready"
     if ready:
+        with SessionLocal() as db:  # older copies no run uses are not kept
+            stale = item_master_store.unused(db, upload_id)
+            if stale:
+                gone = item_master_store.remove(db, stale, get_settings().storage_dir)
+                log.info("Removed %d unused Item Master upload(s), %d records", len(gone["uploads"]), gone["records"])
         with SessionLocal() as db:  # historical BOQs that were waiting for an Item Master
             for hid in knowledge.stale_after_new_master(db):
                 knowledge.submit(hid)

@@ -21,6 +21,7 @@ from app.database.session import get_db
 from app.models.tables import (
     BOQProject, BOQUpload, ItemMasterUpload, ProcessingHistory, ProjectAssignment, ProjectStatusHistory, User, now,
 )
+from app.services.item_master import store as item_master_store
 from app.services import jobs, projects
 
 log = logging.getLogger(__name__)
@@ -349,7 +350,8 @@ async def upload_revision(pid: int, file: UploadFile = File(...), db: Session = 
             upload.change_summary = {"against_version": prev.version, "error": str(e)}
     started = None
     layout = jobs.boq_layout(upload, upload.selected_sheet) or {}
-    im = db.get(ItemMasterUpload, prev_job.item_master_upload_id) if prev_job else None
+    # A revised BOQ is mapped against the Item Master every BOQ uses now.
+    im = item_master_store.current(db) if prev_job else None
     if (prev_job is not None and prev_job.status in ("completed", "paused") and im is not None and im.status == "ready"
             and not layout.get("needs_mapping") and can(user, "mapping:run")):
         started = jobs.create_run(db, p, upload, im.id, dict(prev_job.config), upload.selected_sheet, user.id,

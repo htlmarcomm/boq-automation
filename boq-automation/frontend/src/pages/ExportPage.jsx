@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import { useProject, useProjectPath } from "../context/ProjectContext";
 import { dateText, Disclosure, Empty, ErrorNote, Guide, PageHeader, Spinner, Status } from "../components/ui";
 import { inScope, live } from "../utils/status";
+import KytesBoq from "../components/KytesBoq";
 
 function Downloads({ rec }) {
   const { notify } = useFeedback();
@@ -141,6 +142,7 @@ export default function ExportPage() {
           )}
         </>
       )}
+      {jobId && <KytesBoq jobId={jobId} pending={pending} disabled={ctx?.project?.paused} />}
       {others.length > 0 && (
         <div className="card mt-5 p-5">
           <Disclosure title={`Exports from other runs (${others.length})`}>

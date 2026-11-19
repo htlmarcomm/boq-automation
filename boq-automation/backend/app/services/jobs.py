@@ -20,6 +20,7 @@ from app.services import projects
 from app.services.item_master import exclusions
 from app.services.item_master import store as item_master_store
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
+from app.services.ai_matching import rules as mapping_rules
 from app.services.ai_matching.providers import AI_MODES
 from app.services.ai_matching.requirements import build_requirement, precedent_key
 from app.services.ai_matching.retrieval import MasterIndexes
@@ -47,8 +48,13 @@ def _load_components(upload_id: int, rule: tuple) -> tuple[Component, ...]:
         return tuple(exclusions.mark([build_component(r.raw) for r in rows]))
 
 
+def _rule_signature() -> tuple:
+    """Exclusions and business rules both shape how records are built and filed."""
+    return exclusions.signature(), mapping_rules.signature()
+
+
 def components_for(upload_id: int) -> tuple[Component, ...]:
-    return _load_components(upload_id, exclusions.signature())
+    return _load_components(upload_id, _rule_signature())
 
 
 def excluded_items(upload_id: int) -> dict[str, str]:
@@ -68,7 +74,7 @@ def indexes_for(upload_id: int, kb=None) -> MasterIndexes:
     with _index_lock:
         components = components_for(upload_id)
         overrides = kb.classifier.overrides({c.item_no: c.cost_sheet_type for c in components}) if not kb.empty else {}
-        return _load_indexes(upload_id, frozenset(overrides.items()), exclusions.signature())
+        return _load_indexes(upload_id, frozenset(overrides.items()), _rule_signature())
 
 
 def warm_indexes(indexes: MasterIndexes, cost_sheet_types: list[str]) -> None:

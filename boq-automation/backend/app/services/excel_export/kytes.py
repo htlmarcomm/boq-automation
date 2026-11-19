@@ -8,7 +8,8 @@ they are.
 
 Rows, in BOQ order: one root Section (the project), the BOQ's sections and sub-sections, each BOQ
 item, and under each item its components (those already in the workbook, then the approved ones).
-Unique No, ParentUniqueNo and Internal Ref No. are left empty; component rows are filled yellow.
+Unique No, ParentUniqueNo and Internal Ref No. are left empty; the Item Brief cell of each component
+row is filled yellow (the rest of the row keeps the template's style).
 The workbook package is edited directly (see ooxml.py), so macros, buttons, data validations,
 conditional formats and sheet protection are carried over byte for byte. The written file is read
 back and checked against the rows before it can be downloaded.
@@ -384,8 +385,9 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                     qty=qty, uom=uom, cost=c.cost or 0, item_no=no,
                     class_name=c.class_name if c.class_name in CHILD_CLASSES else component_class(no),
                     sb_brief=_clean(c.item_brief or c.description),
-                    sb_description=_clean(c.description) if not generic and c.description
-                    else (item.text if item else _clean(c.item_brief)),
+                    # Under a BOQ item: the item's description, exactly, never the component's own.
+                    sb_description=item.text if item is not None
+                    else (_clean(c.description) if not generic and c.description else _clean(c.item_brief)),
                     item_type="" if generic else source_item_type(c.row),
                     design_qty=None if generic else _num(e.get("design_qty")),
                     nb_qty=None if generic else _num(e.get("non_billable_qty")),
@@ -653,6 +655,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     template_last = _last_data_row(sb, tpl.first_row)
     stylesheet = StyleSheet(pkg)
     last_col = max(column_index_from_string(c) for c in tpl.headers)
+    brief_col = tpl.cols["item_brief"]
     yellow: set[str] = set()
     highlighted: list[int] = []
     rendered = []
@@ -662,10 +665,10 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
         styles = cell_styles(exemplar) if exemplar else {}
         values = sales_bom_values(r, n, tpl.cols)
         styles = {**{c: base[c] for c in values if c in base}, **styles}
-        if r.kind == "component":  # the whole row, first column to the last header, filled yellow
-            styles = {get_column_letter(k): stylesheet.filled(styles.get(get_column_letter(k), base.get(
-                get_column_letter(k), "0")), COMPONENT_FILL) for k in range(1, last_col + 1)}
-            yellow.update(styles.values())
+        if r.kind == "component":  # only the Item Brief cell is filled yellow
+            styles = dict(styles)
+            styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), COMPONENT_FILL)
+            yellow.add(styles[brief_col])
             highlighted.append(n)
         attrs = re.sub(r'\s(?:hidden|outlineLevel|collapsed)="[^"]*"', "", exemplar.attrs) if exemplar else ""
         rendered.append(RawRow(n, attrs, render_row_body(values, n, styles, sst)))
@@ -673,8 +676,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     _set_ranges(pkg, sb, SALES_BOM, tpl.header_row + len(rows))
     if highlighted:  # outranks the sheet's own conditional formats on those rows
         from app.services.excel_export.exporter import _runs
-        last = get_column_letter(last_col)
-        add_override_format(sb, " ".join(f"A{a}:{last}{b}" for a, b in _runs(highlighted)),
+        add_override_format(sb, " ".join(f"{brief_col}{a}:{brief_col}{b}" for a, b in _runs(highlighted)),
                             stylesheet.fill_dxf(COMPONENT_FILL))
     pkg.set_text(part, sb.serialize())
     sst.flush()
@@ -683,7 +685,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     pkg.force_full_recalc()
     pkg.save(destination)
     return {"sales_bom_part": part, "highlighted_rows": highlighted, "yellow_styles": sorted(yellow),
-            "last_column": get_column_letter(last_col)}
+            "last_column": get_column_letter(last_col), "highlight_column": brief_col}
 
 
 # ---------------------------------------------------------------- reading back and checking
@@ -783,7 +785,7 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         if letter and any(_at(g, letter) not in (None, "") for g in got_rows):
             err(f"Sales BOM column {letter} ({tpl.headers[letter].strip()}) must be empty")
 
-    # Every component row, and only those, is yellow across the whole row.
+    # The Item Brief cell of every component row, and nothing else, is yellow.
     with zipfile.ZipFile(output) as b:
         doc = SheetDoc.parse(b.read(written["sales_bom_part"]).decode("utf-8"))
     yellow = set(written.get("yellow_styles", []))
@@ -791,16 +793,16 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
     expected_rows = {tpl.first_row + i for i, r in enumerate(rows) if r.kind == "component"}
     if want != expected_rows:
         err("Not every component row was highlighted")
-    width = column_index_from_string(written.get("last_column", "A"))
+    brief_col = written.get("highlight_column", tpl.cols["item_brief"])
     by_number = doc.row_map()
     for i in range(len(rows)):
         n = tpl.first_row + i
         cells = cell_styles(by_number[n]) if n in by_number else {}
-        if n in expected_rows:
-            if len(cells) < width or any(st not in yellow for st in cells.values()):
-                err(f"Sales BOM row {n}: component row is not fully highlighted")
-        elif any(st in yellow for st in cells.values()):
-            err(f"Sales BOM row {n}: highlighted but it is not a component")
+        if n in expected_rows and cells.get(brief_col) not in yellow:
+            err(f"Sales BOM row {n}: component Item Brief is not highlighted")
+        others = [c for c, st in cells.items() if st in yellow and not (n in expected_rows and c == brief_col)]
+        if others:
+            err(f"Sales BOM row {n}: {', '.join(others[:3])} highlighted; only a component's Item Brief may be")
     checks["components_highlighted"] = len(expected_rows)
 
     # Structure: unique tree numbers, one root, every parent above its children.
@@ -864,6 +866,8 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         for r in kids:
             if rows[r.parent].source_row != line.row.row:
                 err(f"Component {r.item_no} is not under BOQ row {line.row.row}")
+            if r.sb_description != k.sb_description:
+                err(f"BOQ row {line.row.row}: component {r.item_no} does not carry its BOQ item's description")
             if r.origin == "approved":
                 m = next(m for m in d.approved if m["item_no"] == r.item_no)
                 if r.work_type != m["cost_sheet_type"]:

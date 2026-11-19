@@ -7,6 +7,7 @@ calibrated probability.
 Priority, highest first: exact model, equipment type, material, size, other specifications,
 activity, then wording. When the line has no model, model points simply do not apply.
 """
+import re
 from dataclasses import dataclass, field
 
 from app.services.item_master.normalize import (
@@ -14,11 +15,14 @@ from app.services.item_master.normalize import (
 )
 from app.services.item_master.processor import Component
 
+from . import rules as mapping_rules
 from .requirements import ScopeItem
 
 MISSING_SIZE = "Item does not state a size"
 MISSING_THICKNESS = "Item does not state the required thickness"
 CAPACITY_UNSTATED_CAP = 44  # just below engine.MIN_SELECT_SCORE
+SIZE_UNSTATED_CAP = 44  # a record of one size for a line that states none: a candidate, never a pick
+FUNCTION_BONUS = 22  # the record represents the work a business rule recognised (rules.py)
 PRECEDENT_BONUS = 12
 HISTORY_BONUS = 24  # verified historical / approved use for a similar, compatible description
 STRONG_HISTORY = 0.75  # history strength at which verified practice decides among compatible items
@@ -44,10 +48,21 @@ class Scored:
     model_exact: bool = False
     precedent: int = 0  # +1 approved before for this exact line, -1 marked wrong before
     history: object = None  # knowledge.index.ItemEvidence when verified BOQs used this item for similar lines
+    identity_exact: bool = False  # the record's own words are exactly what the line names
+    functional: str = ""  # the work (business rule) the record was verified to represent
 
     @property
     def rejected(self) -> bool:
         return bool(self.conflicts)
+
+
+PIPE_WORDS = {"PIPE", "TUBE", "TUBING"}
+# Parts that are bought and priced apart from the pipe they join or hold.
+FITTING_WORDS = {"TEE", "ELBOW", "BEND", "REDUCER", "FLANGE", "COUPLING", "COUPLER", "UNION", "NIPPLE", "SOCKET",
+                 "CAP", "PLUG", "VALVE", "CLAMP", "SUPPORT", "SLEEVE", "HANGER", "FITTING", "WYE", "CROSS"}
+# Materials sold by size: a record of one size is a guess for a line that states none.
+SIZE_GRADED = PIPE_WORDS | {"DUCT", "CABLE", "INSULATION"}
+NEGATED_RE = re.compile(r"\bNON[\s-]?([A-Z]{4,})\b")
 
 
 def _close(a: float, b: float, tol: float = 0.05) -> bool:
@@ -106,6 +121,20 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     # Supply and installation must not be crossed, whatever the Cost Sheet Type says.
     if item.activity == "supply" and c.install_like:
         out.conflicts.append("Worded as installation but searched as supply")
+    # A record that is supply and installation in one answers only a line that asks for both.
+    if c.combined and not item.combined:
+        out.conflicts.append(f"Covers supply and installation together; this is the {item.activity} part only")
+    elif item.combined and not c.combined:
+        out.conflicts.append("Not a combined supply-and-installation record")
+    if c.work and c.work not in (item.rules.ids if item.rules else []):
+        # A dismantling or lifting & shifting record is that work, whatever else it names.
+        out.conflicts.append(f"{c.work.replace('_', ' ').title()} work; the line does not ask for it")
+    if item.rules:
+        rule_conflicts = mapping_rules.candidate_conflicts(item.rules, c.canon_brief, item.line_canon)
+        out.conflicts += rule_conflicts
+        filters = [h.rule.name.lower() for h in item.rules.hits if h.rule.require]
+        if filters and not rule_conflicts:
+            out.functional = ", ".join(filters)
 
     exact = bool(req.models & has.models)
     family = set() if exact else family_match(req.models, has.models)
@@ -196,6 +225,10 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
                 out.warnings.append(f"Also states size {sorted(has.sizes)} not in the BOQ line")
         elif has_sizes:
             out.conflicts.append(f"Size {sorted(has_sizes)} differs from required {sorted(req_sizes)}")
+        elif has.dims and req.sizes and not any(common_sizes(req.sizes, d) for d in has.dims):
+            # "MS ERW PIPE 50 x 25 MM" states its size as dimensions: none of them is a 500 mm diameter.
+            out.conflicts.append(f"Dimensions {sorted(has.dims)} do not include the required size "
+                                 f"{sorted(req.sizes)} mm")
         else:
             points -= 4
             out.warnings.append(MISSING_SIZE)
@@ -265,6 +298,34 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     # for long BOQ wording, so the item's own words matter more than the BOQ's word count.
     head = [t for t in item.head_tokens if not t[0].isdigit() and t not in req.models]
     own = identity_tokens(c)
+
+    # A pipe is not its fittings: "MS ERW 500 mm" is never an MS tee or elbow of 500 mm, and an
+    # elbow line is never answered by the pipe itself.
+    # Only when the line clearly asks for one of them: a heading that lists "pipe, elbow, tee and
+    # supports" names both, and engineers map either.
+    head_set, own_fit = set(head), own & FITTING_WORDS
+    if head_set & PIPE_WORDS and not head_set & FITTING_WORDS and own_fit and "INSULATION" not in own | head_set:
+        out.conflicts.append(f"{'/'.join(sorted(own_fit)).title()} is a fitting; the line asks for the pipe")
+    elif head_set & FITTING_WORDS and not head_set & PIPE_WORDS and own & PIPE_WORDS and not own_fit             and "INSULATION" not in own | head_set:
+        out.conflicts.append(f"Plain pipe; the line asks for {'/'.join(sorted(head_set & FITTING_WORDS)).lower()}")
+    # "Non insulated flexible duct" is not "insulated flexible duct", whatever else they share.
+    line_text = f"{item.query} {item.line_canon}"
+    for word in set(NEGATED_RE.findall(line_text)):
+        if re.search(rf"\b{word}\b", c.canon_brief) and not re.search(rf"\bNON[\s-]?{word}\b", c.canon_brief):
+            out.conflicts.append(f"{word.title()} item; the line asks for non-{word.lower()}")
+    for word in set(NEGATED_RE.findall(c.canon_brief)):
+        if re.search(rf"\b{word}\b", line_text) and not re.search(rf"\bNON[\s-]?{word}\b", line_text):
+            out.conflicts.append(f"Non-{word.lower()} item; the line asks for {word.lower()}")
+    # Insulation is bought apart from the pipe or duct it covers, and the reverse.
+    if head_set & (PIPE_WORDS | {"DUCT"}) and "INSULATION" not in head_set and "INSULATION" in own:
+        out.conflicts.append("Insulation item; the line asks for the pipe or duct itself")
+    elif "INSULATION" in head_set and not head_set & (PIPE_WORDS | {"DUCT"}) and "INSULATION" not in own             and own & (PIPE_WORDS | {"DUCT"}):
+        out.conflicts.append("Pipe or duct item; the line asks for its insulation")
+    size_unstated = bool(not req_sizes and has.sizes and not model_hit and head_set & SIZE_GRADED
+                         and own & SIZE_GRADED)
+    if size_unstated:
+        out.warnings.append(f"Item is for size {', '.join(f'{x:g}' for x in sorted(has.sizes))} mm; "
+                            "the BOQ line states no size")
     if head and own:
         item_cov = len(own & item.line_tokens) / len(own)
         head_cov = len(own & set(head)) / len(set(head))
@@ -273,15 +334,20 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         if item_cov == 1:
             points += 3
         named = sorted(own & set(head))
+        out.identity_exact = own == set(head)
         if named:
             out.reasons.append("Names " + ", ".join(w.title() for w in named[:5]))
-        elif not model_hit:
+        elif not model_hit and not out.functional:
             points -= 20
     elif not head and equipment and capacity_matched:
         # A bare specification ("3 TR, 1200 cfm") with no heading to name the item: the matching
         # capacity is the only identity there is, so the item is neither credited nor penalised.
         points += 23
         out.warnings.append("The BOQ line does not name the item; matched on capacity only")
+    if out.functional:
+        # "Loading / unloading" shares no word with "LIFTING & SHIFTING", yet it is that work.
+        points += FUNCTION_BONUS
+        out.reasons.append(f"Represents the line's work: {out.functional}")
     if item.activity == "installation" and not c.install_like:
         points -= 15  # validator.component_flags raises the review flag for this
     points += 24 * min(sim * 1.6, 1.0)
@@ -304,6 +370,9 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     if strength >= STRONG_HISTORY and not out.conflicts:
         # Verified practice outranks wording among technically compatible items.
         out.score = max(out.score, min(97, round(70 + 25 * strength)))
+    if size_unstated and strength < STRONG_HISTORY:
+        # Rule 7 from the other side: the diameter is never guessed for the line.
+        out.score = min(out.score, SIZE_UNSTATED_CAP)
     if capacity_unstated and strength < STRONG_HISTORY:
         # Price follows capacity, so a capacity-less record stays a candidate an engineer can
         # pick but is never auto-selected for a line that states one.

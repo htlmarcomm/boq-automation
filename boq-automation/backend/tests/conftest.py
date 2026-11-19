@@ -20,6 +20,7 @@ os.environ["ANTHROPIC_API_KEY"] = ""
 # The general suite's fixtures are Daikin records and it tests matching mechanics, which do not depend
 # on brand: it runs with the brand exclusion off. tests/test_exclusion.py turns the rule on.
 os.environ["EXCLUDED_BRANDS"] = ""
+os.environ["EXCLUDED_TERMS"] = ""  # likewise Multikit; tests/test_mapping_rules.py turns it on
 # The general suite checks the review mechanics with every suggestion left for a human;
 # tests/test_engineering_mapping.py turns evidence-based auto-approval on per run.
 os.environ["AUTO_APPROVE_ENABLED"] = "false"

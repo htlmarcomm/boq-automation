@@ -13,7 +13,7 @@ specification rows and any components it already has). The row states:
                            (every other column stays blank)
 
 Existing columns with those roles are used; only missing ones are added, to the right of the
-data. Every new row is yellow across the whole row. Nothing else is restyled or moved except
+data. On every new row only the description cell (the component's Item Brief) is yellow. Nothing else is restyled or moved except
 by the insertion itself: formulas, totals, merged cells, validations, names, charts and
 drawings are shifted exactly as Excel shifts them on "Insert Row" (see excel_processor.shift).
 """
@@ -158,7 +158,8 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
         src = rows.get(parent_row)
         base = cell_styles(src) if src else {}
         fallback = base.get(desc_col, "0")
-        styles = {get_column_letter(i): yellow(base.get(get_column_letter(i), fallback)) for i in range(1, last + 1)}
+        styles = {get_column_letter(i): base.get(get_column_letter(i), fallback) for i in range(1, last + 1)}
+        styles[desc_col] = yellow(styles.get(desc_col, fallback))  # only the Item Brief cell is highlighted
         attrs = ROW_ATTRS_DROPPED.sub("", src.attrs) if src else ""
         for plan in group:
             values = {desc_col: plan.item_brief, letters["mapped_item_no"]: plan.item_no,
@@ -187,15 +188,15 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
         doc.rows = [updated if r.number == updated.number else r for r in doc.rows]
         doc.head = _set_widths(doc.head, {column_index_from_string(c): WIDTHS[h] for c, h in added_cols.items()})
     if added:
-        # Outranks any conditional format of the template on these rows, and only these rows.
-        last_letter = get_column_letter(last)
+        # Outranks any conditional format of the template on these rows' Item Brief cells, and only those.
         runs: list[list[int]] = []
         for n in sorted(added):
             if runs and n == runs[-1][1] + 1:
                 runs[-1][1] = n
             else:
                 runs.append([n, n])
-        add_override_format(doc, " ".join(f"A{a}:{last_letter}{b}" for a, b in runs), stylesheet.fill_dxf(INSERTED_FILL))
+        add_override_format(doc, " ".join(f"{desc_col}{a}:{desc_col}{b}" for a, b in runs),
+                            stylesheet.fill_dxf(INSERTED_FILL))
     last_row = max((r.number for r in doc.rows), default=1)
     doc.head = re.sub(r'<dimension ref="([A-Z]+\d+)(?::[A-Z]+\d+)?"/>',
                       lambda m: f'<dimension ref="{m.group(1)}:{get_column_letter(last)}{last_row}"/>', doc.head)
@@ -219,7 +220,7 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
             "columns": {"description": desc_col, **letters, **({"quantity": qty_col} if qty_col else {}),
                         **({"unit": unit_col} if unit_col else {})},
             "touched_parts": sorted(touched),
-            "source_rows": len(parsed.rows), "fill_columns": last,
+            "source_rows": len(parsed.rows), "fill_columns": last, "highlight_column": desc_col,
             "blocks": [{"parent_row": pr, "block_end": lines[pr].last_row, "count": len(g)}
                        for pr, g in sorted(by_parent.items())],
             "line_rows": sorted(lines)}

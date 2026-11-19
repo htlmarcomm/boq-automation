@@ -187,10 +187,16 @@ def unit_sides(t: str) -> set[str]:
 BRANDS = ["DAIKIN", "MITSUBISHI", "BLUESTAR", "MIDEA", "CARRIER", "VOLTAS", "TRANE", "SAMSUNG", "HITACHI",
           "TOSHIBA", "CARYAIRE", "LG", "PANASONIC", "HISENSE", "O GENERAL"]
 MATERIALS = ["UPVC", "CPVC", "PVC", "HDPE", "PPR", "COPPER", "GI", "MS", "SS", "ALUMINIUM", "BRASS",
-             "NITRILE", "XLPE", "FIBREGLASS"]
+             "NITRILE", "XLPE", "FIBREGLASS", "HUME"]
 # Materials a BOQ may use loosely for one another: a soft penalty, not a rejection.
 MATERIAL_FAMILIES = [{"PVC", "UPVC"}]
 NOT_MODELS = re.compile(r"^(R\d{2,3}[A-Z]?|IP\d+|\d+[A-Z]{1,5}|DN\d+|PN\d+|SCH\d+|M\d+|\d+X\d+)$")
+# "PIPE-12.7 MM", "DUCT-450", "SIZE 40": a component word and a figure, never a model number. Read
+# as a model it would hide the diameter from the size check.
+WORD_FIGURE_RE = re.compile(
+    r"^(PIPE|PIPING|TUBE|TUBING|DUCT|CABLE|WIRE|VALVE|ELBOW|TEE|BEND|FLANGE|REDUCER|SOCKET|UNION|NIPPLE|SLEEVE|"
+    r"CLAMP|SIZE|DIA|DIAMETER|GRILLE|DAMPER|DIFFUSER|INSULATION|SHEET|PLATE|ROD|ANGLE|CHANNEL|FLOOR|LEVEL|ROOM|"
+    r"ZONE|BLOCK|WING|PHASE|CLASS|CORE|GAUGE|THICK|THICKNESS|LENGTH|WIDTH|HEIGHT|DEPTH|TYPE)\d+(?:MM|M|CM)?$")
 
 SIZE_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:MM\b|MM\.|M\.M\b)")
 DN_RE = re.compile(r"\b(?:DN|NB)\s*-?\s*(\d+(?:\.\d+)?)\b|\b(\d+(?:\.\d+)?)\s*NB\b")
@@ -370,7 +376,7 @@ def extract_models(text: str) -> set[str]:
     out = set()
     for m in MODEL_RE.findall(text):
         n = norm_model(m)
-        if len(n) >= 5 and re.search(r"\d", n) and re.search(r"[A-Z]", n) and not NOT_MODELS.match(n):
+        if len(n) >= 5 and re.search(r"\d", n) and re.search(r"[A-Z]", n) and not NOT_MODELS.match(n)                 and not WORD_FIGURE_RE.match(n):
             out.add(n)
     return out
 
@@ -388,7 +394,7 @@ def joined_models(text: str) -> dict[str, set[str]]:
             group = parts[i:i + n]
             joined = "".join(group)
             if len(joined) >= 6 and re.search(r"[A-Z]", joined) and re.search(r"\d", joined) \
-                    and joined[0].isalpha() and not NOT_MODELS.match(joined):
+                    and joined[0].isalpha() and not NOT_MODELS.match(joined) and not WORD_FIGURE_RE.match(joined):
                 out.setdefault(joined, set()).update(g for g in group)
     return out
 
@@ -454,6 +460,8 @@ def extract_attrs(text: str) -> Attrs:
                    if re.search(rf"\b{m}\b" if len(m) > 2 else rf"(?<![-/])\b{m}\b(?![-/][A-Z])", t)}
     a.forms = equipment_forms(t)
     a.sides = unit_sides(t)
+    if a.forms and not a.sides and not re.search(r"\bFOR\b", t):
+        a.sides = {"IDU"}  # cassette, hi-wall, ductable, tower and ceiling suspended units are indoor units
     a.refrigerants = set(re.findall(r"\b(R410A|R32|R22|R407C)\b", t))
     a.services = {name for name, rx in SERVICE_RES if rx.search(t)}
     a.roles = {name for name, rx in ROLE_RES if rx.search(t)}

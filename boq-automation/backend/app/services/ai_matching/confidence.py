@@ -106,10 +106,18 @@ def assess(sel, threshold: int, enabled: bool, line_concerns: list[str] | None =
         return Assessment(0, False, factors, ["No evidence was recorded for this component"])
 
     verified, missing = technical_check(sel.req_attrs, sel.component.attrs, scored.model_hit)
-    if verified or missing:
-        share = len(verified) / (len(verified) + len(missing))
+    # What the component is counts as evidence of fit, never as a verified technical attribute: on its
+    # own it does not open auto-approval (see the reasons below).
+    identity = []
+    if getattr(scored, "functional", ""):
+        identity.append(f"work type ({scored.functional})")
+    if getattr(scored, "identity_exact", False):
+        identity.append("component named exactly")
+    if verified or missing or identity:
+        share = (len(verified) + len(identity)) / (len(verified) + len(identity) + len(missing))
+        shown = verified + identity
         add("Technical match", w["technical"] * share,
-            ("Verified: " + ", ".join(verified) if verified else "Nothing verified")
+            ("Verified: " + ", ".join(shown) if shown else "Nothing verified")
             + (f"; not stated on the component: {', '.join(missing)}" if missing else ""))
     else:
         add("Technical match", w["technical_unstated"],

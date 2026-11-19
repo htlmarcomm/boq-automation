@@ -249,6 +249,15 @@ export default function MappingPage() {
     try { if (localStorage.getItem(key)) return; localStorage.setItem(key, "1"); } catch { /* convenience only */ }
     setZeroNotice(true);
   }, [job?.status, job?.id, zeros.length]);
+  const excluded = useMemo(() => descs.filter((d) => d.status === "skipped" && d.skip_reason?.startsWith("Excluded:")), [descs]);
+  const [perf, setPerf] = useState(null);
+  useEffect(() => { // coverage and accuracy of this run, kept apart (GET /metrics/mapping)
+    if (job?.status !== "completed") { setPerf(null); return; }
+    let live = true;
+    api.mappingMetrics(job.id).then((m) => { if (live) setPerf(m.runs[0] ?? null); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [job?.id, job?.status, descs]);
+  const pct = (v) => (v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`);
   const listed = useMemo(() => descs.filter((d) => inScope(d) || missingUnitQty(d)), [descs]);
   const rows = showAll ? descs : listed;
   const hidden = descs.length - listed.length;
@@ -298,10 +307,23 @@ export default function MappingPage() {
           { label: "Mapped", value: counts.mapped, tone: "good" },
           ...(counts.partial ? [{ label: "Partly matched", value: counts.partial, tone: "warn", hint: "Components were added, but part of the line (often an installation item the Item Master lacks) has no reliable match." }] : []),
           ...(counts.review ? [{ label: "Review required", value: counts.review, tone: "warn" }] : []),
-          { label: "Outside this run's scope", value: counts.scope, tone: counts.scope ? "warn" : undefined,
-            hint: "Lines that look like work of a Cost Sheet Type this run does not map. Nothing is added to them automatically; review them manually." },
+          { label: "Manual scope review", value: counts.scope, tone: counts.scope ? "warn" : undefined,
+            hint: "Lines that look like work of a Cost Sheet Type this run does not map, or whose SITC / supply / installation does not say which equipment or system it covers. Nothing is added to them automatically; review them manually." },
           { label: "Unmatched", value: counts.unmatched, tone: counts.unmatched ? "bad" : undefined },
+          ...(excluded.length ? [{ label: "Excluded", value: excluded.length,
+            hint: "Lines whose own description names an excluded brand or term (for example Daikin or Multikit). They get no component mapping, automatic or manual. Show all lines to see them." }] : []),
         ]} />
+      )}
+      {perf && (
+        <div className="mt-3"><MetricStrip items={[
+          { label: "Coverage", value: pct(perf.descriptions.coverage), hint: `${perf.descriptions.mapped} of ${perf.descriptions.eligible} eligible descriptions received components. Measured apart from accuracy: more coverage is only useful if the components are right.` },
+          { label: "Reviewed accuracy", value: pct(perf.components.accuracy), hint: `Of the engine's components an engineer has reviewed (${perf.components.reviewed}), the share kept. Marked wrong, replaced or removed components count against it; auto-approvals nobody confirmed are not counted.` },
+          { label: "Auto-approved", value: perf.components.auto_approved, hint: "Approved without a human by the evidence-based confidence check" },
+          { label: "For review", value: perf.components.manual_review, hint: "Engine components waiting for an engineer" },
+          { label: "Corrections", value: perf.components.corrections, hint: `Replaced ${perf.components.replaced}, removed as unnecessary ${perf.components.removed_as_unnecessary}, marked wrong ${perf.components.marked_incorrect}, added by hand ${perf.components.added_manually}, Cost Sheet Type corrected ${perf.components.cost_sheet_type_corrected}` },
+          { label: "Business rules", value: Object.values(perf.rules).reduce((n, r) => n + r.descriptions, 0),
+            hint: Object.keys(perf.rules).length ? "Descriptions where a mapping rule recognised the work: " + Object.entries(perf.rules).map(([k, r]) => `${k.replaceAll("_", " ")} ${r.descriptions} (${r.mapped} mapped)`).join(", ") : "No business rule applied in this run" },
+        ]} /></div>
       )}
 
       {rows.length > 0 && (

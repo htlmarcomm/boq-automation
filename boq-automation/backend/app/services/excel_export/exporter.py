@@ -8,7 +8,8 @@ Child-row conventions, all taken from the mapped rows of the real Sales BOM:
   L, Q, R, S, T  the sheet's row formulas  M  parent Qty UOM (not the master UOM)
   N  master Cost                           O  0
   U  Component / Installation              V  Item No.
-Every inserted row is filled yellow, overriding the template's own conditional formats on it.
+On every inserted row the Item Brief cell (D) is filled yellow, overriding the template's own conditional
+formats on it; the rest of the row keeps the component row's normal style.
 """
 import re
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from app.services.excel_processor.ooxml import (
 )
 
 INSERTED_FILL = "FFFFFF00"  # yellow
+BRIEF_COL = "D"  # Item Brief: the one cell of an inserted row that is highlighted
 
 
 @dataclass
@@ -73,11 +75,11 @@ def _child_style_row(doc: SheetDoc, parsed: ParsedBoq) -> RawRow:
 def insert_rows(pkg: XlsxPackage, sheet: str, parsed: ParsedBoq,
                 inserts: dict[int, list[tuple[dict[str, object], RawRow | None]]],
                 sst: SharedStrings, styles: dict[str, str],
-                highlight: tuple[str, int] | None = None) -> dict[int, int]:
+                highlight: tuple[str, str, int] | None = None) -> dict[int, int]:
     """Insert rendered rows after given source rows. Returns source row -> output row.
 
-    highlight = (last column, dxf id): inserted rows get a conditional-format rule over
-    A..last column that outranks the sheet's own rules."""
+    highlight = (first column, last column, dxf id): inserted rows get a conditional-format rule
+    over those columns that outranks the sheet's own rules."""
     part = pkg.sheet_part(sheet)
     doc = SheetDoc.parse(pkg.text(part))
     assert_same_row_formulas(doc)
@@ -102,8 +104,8 @@ def insert_rows(pkg: XlsxPackage, sheet: str, parsed: ParsedBoq,
     if shift:
         _fix_ranges(doc, pkg, sheet, mapping)
     if highlight and added:
-        last_col, dxf_id = highlight
-        add_override_format(doc, " ".join(f"A{a}:{last_col}{b}" for a, b in _runs(added)), dxf_id)
+        first_col, last_col, dxf_id = highlight
+        add_override_format(doc, " ".join(f"{first_col}{a}:{last_col}{b}" for a, b in _runs(added)), dxf_id)
     pkg.set_text(part, doc.serialize())
     return mapping
 
@@ -159,13 +161,14 @@ def export_boq(source: str | Path, sheet: str, plans: list[ChildPlan], destinati
     exemplar = _child_style_row(doc, parsed)
     sst = SharedStrings(pkg)
 
-    # Fill every column of an inserted row, A through the last one the exemplar or the values use.
+    # Every column of an inserted row, A through the last one the exemplar or the values use, styled
+    # like a component row; only the Item Brief cell is filled yellow.
     base = cell_styles(exemplar)
     last = max([column_index_from_string(c) for c in base] + [column_index_from_string("V")])
     stylesheet = StyleSheet(pkg)
-    styles = {get_column_letter(i): stylesheet.filled(base.get(get_column_letter(i), "0"), INSERTED_FILL)
-              for i in range(1, last + 1)}
-    highlight = (get_column_letter(last), stylesheet.fill_dxf(INSERTED_FILL))
+    styles = {get_column_letter(i): base.get(get_column_letter(i), "0") for i in range(1, last + 1)}
+    styles[BRIEF_COL] = stylesheet.filled(styles[BRIEF_COL], INSERTED_FILL)
+    highlight = (BRIEF_COL, BRIEF_COL, stylesheet.fill_dxf(INSERTED_FILL))
 
     by_parent: dict[int, list[ChildPlan]] = {}
     for p in plans:
@@ -195,6 +198,6 @@ def export_boq(source: str | Path, sheet: str, plans: list[ChildPlan], destinati
     pkg.force_full_recalc()
     pkg.save(destination)
     return {"expected": expected, "row_mapping": mapping, "sheet_part": part,
-            "source_rows": len(parsed.rows), "fill_columns": last,
+            "source_rows": len(parsed.rows), "fill_columns": last, "highlight_column": BRIEF_COL,
             "blocks": [{"parent_row": pr, "block_end": lines[pr].last_row, "count": len(g)} for pr, g in by_parent.items()],
             "line_rows": sorted(lines)}

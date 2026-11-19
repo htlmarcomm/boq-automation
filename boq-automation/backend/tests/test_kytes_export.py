@@ -113,6 +113,38 @@ def test_sales_bom_source_keeps_numbers_lines_and_components(sample_boq, templat
     t.close()
 
 
+def test_every_component_row_carries_its_parent_description_exactly(sample_boq, template, tmp_path):
+    out = tmp_path / "out.xlsm"
+    parsed = parse_boq(sample_boq)
+    line = next(l for l in parsed.lines if l.children)  # components already in the BOQ, plus two new ones
+    approved = {line.row.row: [
+        {"item_no": "CO-99991", "item_brief": "FIRST NEW COMPONENT", "class_name": "Component",
+         "cost_sheet_type": "Highside Supply", "cost": 1},
+        {"item_no": "CO-99992", "item_brief": "SECOND NEW COMPONENT", "class_name": "Component",
+         "cost_sheet_type": "Highside Installation", "cost": 1}]}
+    parsed, rows, info, result = convert(sample_boq, template, out, approved)
+    assert result["ok"], result["errors"]
+    wb = openpyxl.load_workbook(out, read_only=True)
+    data = [r for r in wb["Sales BOM"].iter_rows(min_row=3, values_only=True) if r[3]]
+    wb.close()
+    col = ord(template.cols["description"]) - ord("A")
+    checked = 0
+    for k, cells in zip(rows, data):
+        if k.kind != "component" or k.parent is None or rows[k.parent].kind != "item":
+            continue
+        parent = data[k.parent]
+        assert cells[col] == parent[col], (k.item_no, cells[col], parent[col])  # word for word, not the brief
+        checked += 1
+    kids = [r for r in rows if r.kind == "component" and r.line_row == line.row.row]
+    assert len(kids) == len(line.children) + 2 and checked >= len(kids)
+    assert all(r.sb_description == rows[kids[0].parent].sb_description for r in kids)
+    assert all(r.sb_description != r.sb_brief for r in kids)  # never the component's own wording
+    # The verifier refuses a component row whose description differs from its item's.
+    kids[0].sb_description = "COMPONENT OWN DESCRIPTION"
+    again = kytes.verify(template, out, rows, parsed, lines_for(parsed, approved), convert.written)
+    assert any("does not carry its BOQ item's description" in e for e in again["errors"])
+
+
 def test_sales_bom_only_workbook_is_filled(sample_boq, tmp_path):
     tpl = kytes.load_template(sales_bom_only(sample_boq, tmp_path / "sb.xlsx"))
     parsed, rows, info, result = convert(sample_boq, tpl, tmp_path / "out.xlsx")
@@ -123,9 +155,11 @@ def test_sales_bom_only_workbook_is_filled(sample_boq, tmp_path):
     wb.close()
     assert len(data) == len(rows) and data[0][3] == rows[0].sb_brief
     full = openpyxl.load_workbook(tmp_path / "out.xlsx")["Sales BOM"]
+    brief = openpyxl.utils.column_index_from_string(tpl.cols["item_brief"])
     for i, r in enumerate(rows):
-        fills = {full.cell(3 + i, c).fill.fgColor.rgb for c in range(1, 25)}
-        assert (fills == {"FFFFFF00"}) if r.kind == "component" else ("FFFFFF00" not in fills)
+        others = {full.cell(3 + i, c).fill.fgColor.rgb for c in range(1, 25) if c != brief}
+        assert "FFFFFF00" not in others  # never the whole row
+        assert (full.cell(3 + i, brief).fill.fgColor.rgb == "FFFFFF00") == (r.kind == "component")
     assert result["checks"]["components_highlighted"] == sum(r.kind == "component" for r in rows)
 
 

@@ -1,4 +1,5 @@
-"""Brands whose components must never be suggested, selected, replaced in, approved or exported.
+"""Brands (and other terms, such as Multikit) whose components must never be suggested, selected,
+replaced in, approved or exported, and whose BOQ lines get no new mapping.
 
 One rule, decided from the Item Master itself and stamped on each record (Component.excluded):
 
@@ -21,7 +22,14 @@ from app.services.item_master.normalize import BRANDS
 
 
 def brands() -> list[str]:
-    return [b.strip() for b in get_settings().excluded_brands.split(",") if b.strip()]
+    """Every excluded name: the brands (EXCLUDED_BRANDS) and other terms (EXCLUDED_TERMS, e.g. Multikit)."""
+    s = get_settings()
+    out: list[str] = []
+    for raw in (s.excluded_brands, s.excluded_terms):
+        for b in raw.split(","):
+            if b.strip() and b.strip().lower() not in {x.lower() for x in out}:
+                out.append(b.strip())
+    return out
 
 
 def extra_prefixes() -> list[str]:
@@ -34,7 +42,19 @@ def signature() -> tuple:
 
 
 def _word(brand: str) -> re.Pattern:
-    return re.compile(rf"\b{re.escape(brand)}\b", re.I)
+    """The name in any spelling: case, spaces, hyphens or a plural do not hide it
+    ("Multikit", "Multi Kit", "MULTI-KITS")."""
+    letters = [re.escape(ch) for ch in brand if not ch.isspace() and ch not in "-_"]
+    return re.compile(r"\b" + r"[\s\-_]?".join(letters) + r"S?\b", re.I)
+
+
+def term_in(text: str) -> str:
+    """The excluded brand or term a text names ("" when none). A BOQ line naming one gets no new
+    mapping: the rule covers the parent description as well as the components."""
+    for name in brands():
+        if _word(name).search(text or ""):
+            return name
+    return ""
 
 
 def _blob(c) -> str:

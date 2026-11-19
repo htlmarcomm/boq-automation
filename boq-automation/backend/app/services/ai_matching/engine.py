@@ -1,18 +1,20 @@
-"""The matching pipeline: requirement > filter > retrieve > score > decide > validate."""
+"""The matching pipeline: requirement > rules > filter > retrieve > score > decide > validate."""
+import re
 import threading
 from dataclasses import dataclass, field
 
 from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.parser import SalesLine
-from app.services.item_master.normalize import canon, joined_models, model_base, norm_model
+from app.services.item_master.normalize import canon, joined_models, model_base, norm_model, stem
 from app.services.item_master.processor import Component
 from app.services.validation import validator
 
 from app.services.item_master import exclusions
 
 from . import confidence, providers
+from . import rules as mapping_rules
 from .claude_evaluator import AIUnavailable
-from .requirements import Requirement, ScopeItem, build_requirement, precedent_key
+from .requirements import Requirement, ScopeItem, build_requirement, precedent_key, rebuild_scope_items, split_clauses
 from .retrieval import MasterIndexes
 from .scorer import STRONG_HISTORY, Scored, history_strength, score_candidate
 
@@ -34,6 +36,9 @@ COMPANION_LABEL = "Used with similar verified BOQs"
 # piping in one client line) only when it fits that group clearly better.
 CROSS_GROUP_MARGIN = 10
 SCOPE_REVIEW = "scope_review"
+COMBINED_LABEL = "Supply and installation (one record)"
+GENERIC_SCOPE_NOTE = ("The line does not say which equipment or system its {what} covers, and no section heading "
+                      "above it does; it cannot be mapped without knowing that. Review manually.")
 
 
 @dataclass
@@ -77,6 +82,7 @@ class ScopeOutcome:
     item: ScopeItem
     target_type: str
     candidates: list[Scored]
+    pair: tuple = ()  # combined outcomes: the (supply, installation) scope items it can replace
 
 
 @dataclass
@@ -92,6 +98,7 @@ class LineResult:
     scope_note: str = ""  # set when the line looks like scope this run does not map
     evidence: object = None  # knowledge.index.LineEvidence
     history: list[dict] = field(default_factory=list)  # similar verified descriptions, for review
+    rules: list[str] = field(default_factory=list)  # business mapping rules applied (rules.py ids)
 
     @property
     def status(self) -> str:
@@ -123,11 +130,21 @@ def _top(o: ScopeOutcome) -> float:
     return max((x.score for x in o.candidates if not x.rejected), default=0)
 
 
+def _same_record_key(c: Component) -> tuple:
+    """Records that say the same thing: "COLLAR DAMPER" and "COLLAR - DAMPER", "FIRE DAMPER" and
+    "FIRE DAMPERS". They are one choice, not two equally good ones."""
+    a = c.attrs
+    # Every word and figure counts: "2 SLOT" is not "3 SLOT", "NON INSULATED" is not "INSULATED".
+    words = frozenset(stem(w) for w in re.findall(r"[A-Z0-9][A-Z0-9.]*", c.canon_brief))
+    return (words, frozenset(a.sizes | a.soft_sizes), frozenset(a.dims), frozenset(a.models),
+            tuple(sorted(a.capacity.items())), frozenset(a.thickness), c.combined, c.install_like)
+
+
 def _canonical_duplicate(scored: list[Scored]) -> tuple[list[Scored], dict[str, list[str]]]:
     """Identical briefs under several Item Nos: keep the best-populated record, note the rest."""
-    groups: dict[str, list[Scored]] = {}
+    groups: dict[tuple, list[Scored]] = {}
     for s in scored:
-        groups.setdefault(s.component.canon_brief, []).append(s)
+        groups.setdefault(_same_record_key(s.component), []).append(s)
     kept, dupes = [], {}
     for group in groups.values():
         group.sort(key=lambda s: (-s.score, s.component.cost == 0, not s.component.family, s.component.item_no))
@@ -180,6 +197,9 @@ class MatchingEngine:
 
         for c, sim in index.search(item.query, k=40):  # the full scope wording
             add(c, sim)
+        for query in self._rule_queries(item, attrs):  # the work the line describes, in master wording
+            for c, sim in index.search(query, k=25):
+                add(c, sim)
         noun = " ".join(item.head_tokens)
         if noun and noun != canon(item.query):  # the component noun alone, plus its sizes
             sizes = " ".join(f"{s:g} MM" for s in sorted(attrs.sizes | attrs.soft_sizes))
@@ -196,6 +216,22 @@ class MatchingEngine:
                   for c, sim in found.values()]
         self._apply_model_gate(attrs.models, target, scored)
         return ScopeOutcome(item, target, scored)
+
+    @staticmethod
+    def _rule_queries(item: ScopeItem, attrs) -> list[str]:
+        """Stage 2 functional retrieval: "Loading / unloading" is searched as "LIFTING SHIFTING"."""
+        if not item.rules or not item.is_head:
+            return []
+        sizes = " ".join(f"{x:g} MM" for x in sorted(attrs.sizes | attrs.soft_sizes)) if attrs else ""
+        out = []
+        for h in item.rules.hits:
+            for q in h.rule.queries:
+                text = re.sub(r"\s+", " ", q.format(object=h.object_text, sizes=sizes)).strip()
+                if item.activity == "installation" and not text.startswith("INSTALLATION"):
+                    text = f"INSTALLATION OF {text}"
+                if text and text not in out:
+                    out.append(text)
+        return out
 
     @staticmethod
     def _apply_model_gate(models: set[str], target: str, scored: list[Scored]) -> None:
@@ -227,6 +263,14 @@ class MatchingEngine:
 
     def match_line(self, line: SalesLine) -> LineResult:
         req = build_requirement(line)
+        excluded = exclusions.term_in(" ".join([line.row.text, line.row.extra or ""]))
+        if excluded:
+            # Hard exclusion of the parent: no retrieval, history, AI or manual suggestion can map it.
+            names = ", ".join(exclusions.brands())
+            return LineResult(req, in_scope=False, skip_reason=(
+                f"Excluded: the description names {excluded}. Lines naming an excluded brand or term "
+                f"({names}) get no new component mapping."))
+        line_rules = self._apply_rules(line, req)
         self._resolve_spaced_models(line, req)
         precedent = self.config.precedents.get(precedent_key(line.row.text, line.context), {})
         targets, why = line_scope(line, req, self.config.selected_types)
@@ -234,7 +278,17 @@ class MatchingEngine:
             return LineResult(req, in_scope=False, skip_reason=why)
         evidence = self._evidence(line, req)
         result = LineResult(req, in_scope=True, evidence=evidence,
-                            history=evidence.payload() if evidence is not None else [])
+                            history=evidence.payload() if evidence is not None else [], rules=line_rules.ids)
+        for h in line_rules.hits:
+            result.notes.append(f"Mapping rule applied: {h.rule.name}"
+                                + (f" ({h.object_text.title()})" if h.object_text else ""))
+        if req.generic_object:
+            # SITC (or supply / installation) of what? Never guessed: an engineer decides.
+            what = "SITC" if {"supply", "installation"} <= set(req.stated_activities) else "scope"
+            result.scope_note = GENERIC_SCOPE_NOTE.format(what=what)
+            validator.finalize_line(result, self.indexes, line, self.config.selected_types,
+                                    self.config.knowledge, evidence)
+            return result
         self._note_excluded_model(req, result)
         groups = list(dict.fromkeys(REGISTRY[t].group for t in targets))
         best: tuple[float, str, list[ScopeOutcome]] | None = None
@@ -257,6 +311,7 @@ class MatchingEngine:
             result.notes.append(f"This BOQ line has no Cost Sheet Type; {best[1]} items fitted it best.")
             outcomes = self._mix_groups(outcomes, best[1], per_group, result)
 
+        outcomes += self._combined(req, line, outcomes, precedent, evidence)
         outcomes += self._companions(req, evidence, outcomes)
         self._note_blank_cost_sheet(req, result, outcomes)
         result.candidates = self._candidate_payload(outcomes)
@@ -273,6 +328,10 @@ class MatchingEngine:
                     s.flags.append(AI_UNAVAILABLE_FLAG)
         else:
             self._decide_with_rules(req, outcomes, result)
+        self._resolve_combined(outcomes, result)
+        notes = line_rules.notes()
+        for s in result.selections:
+            s.flags.extend(n for n in notes if n not in s.flags)
         if result.scope_note:
             # Never put components of one type on work that looks like another: leave it to an engineer.
             if result.selections:
@@ -363,6 +422,105 @@ class MatchingEngine:
                                  f"outside this run's Cost Sheet Types ({', '.join(self.config.selected_types)}); "
                                  "review manually.")
 
+    def _apply_rules(self, line: SalesLine, req: Requirement) -> mapping_rules.LineRules:
+        """Recognise the work the line describes (rules.py) and shape its scope items for it."""
+        own = canon(line.row.text)
+        ctx = [canon(c) for c in line.context]
+        found = mapping_rules.find(split_clauses(own)[0], own, ctx)
+        if not found:
+            return found
+        req.rules = found.ids
+        if not line.row.cost_sheet_type:  # a stated Cost Sheet Type already fixes the activity
+            activities = found.activities(req.stated_activities)
+            if activities and activities != req.activities:
+                req.activities = activities
+                rebuild_scope_items(req)
+        words = {w for h in found.hits for w in h.rule.words}
+        implied = [w for h in found.hits for w in h.rule.implies]
+        services = {s for h in found.hits for s in h.rule.services}
+        for item in req.scope_items:
+            if not item.is_head:
+                continue
+            item.rules, item.line_canon = found, own
+            item.line_tokens = set(item.line_tokens) | words
+            if item.attrs is not None:
+                item.line_tokens |= item.attrs.sides
+                if services and not item.attrs.services:
+                    item.attrs.services = set(services)
+                    item.attrs.service_fit = set(services)
+            item.head_tokens = list(dict.fromkeys(item.head_tokens + implied))
+        return found
+
+    def _combined(self, req: Requirement, line: SalesLine, outcomes: list[ScopeOutcome], precedent: dict,
+                  evidence) -> list[ScopeOutcome]:
+        """A line asking for supply and installation (or SITC) of one thing: also search records that
+        are both in one ("SITC COLLAR DAMPER"). _resolve_combined decides between them."""
+        if line.row.cost_sheet_type or not {"supply", "installation"} <= set(req.activities):
+            return []
+        extra = []
+        for sup in [o for o in outcomes if o.item.activity == "supply" and o.item.is_head]:
+            ins = next((o for o in outcomes if o.item.activity == "installation" and o.item.label == sup.item.label),
+                       None)
+            if ins is None:
+                continue
+            item = ScopeItem(label=COMBINED_LABEL, query=sup.item.query, activity="supply", selection_type="Explicit",
+                             head_tokens=list(sup.item.head_tokens), line_tokens=set(sup.item.line_tokens),
+                             attrs=sup.item.attrs, is_head=False, combined=True, rules=sup.item.rules,
+                             line_canon=sup.item.line_canon)
+            # Few records are combined, and text search ranks them below the plain item of the same
+            # name, so every one of the type is considered.
+            index = self.indexes.index(sup.target_type)
+            pool = [c for c in index.components if c.combined]
+            if not pool:
+                continue
+            sims = {c.item_no: sim for c, sim in index.search(f"SUPPLY INSTALLATION {sup.item.query}", k=60)}
+            history = evidence.items if evidence is not None else {}
+            scored = [score_candidate(item, item.attrs or req.attrs, c, sims.get(c.item_no, 0.2),
+                                      precedent.get(c.item_no, 0), history.get(c.item_no)) for c in pool]
+            o = ScopeOutcome(item, sup.target_type, scored, pair=(sup.item, ins.item))
+            extra.append(o)
+        return extra
+
+    @staticmethod
+    def _resolve_combined(outcomes: list[ScopeOutcome], result: LineResult) -> None:
+        """Rules 5 and 6. Separate supply and installation components both found: keep them (the
+        Item Master represents the scope in parts). Otherwise a reliable combined record that covers
+        the whole scope replaces the partial answer. Never both."""
+        for o in outcomes:
+            if not o.item.combined or not o.pair:
+                continue
+            sup_item, ins_item = o.pair
+
+            def picked(label: str, activity: str):
+                return next((s for s in result.selections if s.scope_label == label
+                             and s.component.cost_sheet_type in REGISTRY
+                             and REGISTRY[s.component.cost_sheet_type].activity == activity), None)
+
+            sup, ins = picked(sup_item.label, "supply"), picked(ins_item.label, "installation")
+            if sup is not None and ins is not None:
+                continue  # Case A: the scope is represented by its separate components
+            live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
+            ranked, dupes = _canonical_duplicate(live)
+            if not ranked or ranked[0].score < MIN_SELECT_SCORE:
+                continue
+            best = ranked[0]
+            label = sup_item.label
+            result.selections = [s for s in result.selections if s is not sup and s is not ins]
+            result.unmatched = [u for u in result.unmatched if not u.startswith(f"{label} [")
+                                and not u.startswith(f"{label}: ")]
+            flags = list(best.warnings)
+            if len(ranked) > 1 and ranked[0].score - ranked[1].score <= TIE_MARGIN:
+                flags.append(f"Equally relevant alternative: {ranked[1].component.item_no} {ranked[1].component.item_brief}")
+            if best.component.item_no in dupes:
+                flags.append("Same brief under other Item Nos: " + ", ".join(dupes[best.component.item_no][:4]))
+            reason = ("The Item Master represents supply and installation of this item as one record, and no "
+                      "separate pair was found; " + ("; ".join(best.reasons) or "closest text match"))
+            result.selections.append(Selection(
+                best.component, best.score, "Explicit", reason, label, flags, scored=best,
+                req_attrs=o.item.attrs, margin=ranked[0].score - ranked[1].score if len(ranked) > 1 else None))
+            result.notes.append(f"Supply and installation mapped to the combined record {best.component.item_no} "
+                                f"{best.component.item_brief}.")
+
     def _resolve_spaced_models(self, line: SalesLine, req: Requirement) -> None:
         """'FXAQ 32 ARV16' or 'FXAQ-32-ARV16' counts as a model only if the master has that model."""
         joined = joined_models(line.row.text)
@@ -424,6 +582,8 @@ class MatchingEngine:
 
     def _decide_with_rules(self, req: Requirement, outcomes: list[ScopeOutcome], result: LineResult) -> None:
         for o in outcomes:
+            if o.item.combined:
+                continue  # decided by _resolve_combined, against the separate supply and installation picks
             live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
             ranked, dupes = _canonical_duplicate(live)
             optional = o.item.selection_type == "Inferred"
@@ -456,6 +616,8 @@ class MatchingEngine:
                             result: LineResult) -> None:
         shortlist, allowed = [], {}
         for o in outcomes:
+            if o.item.combined:
+                continue
             live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
             ranked, _ = _canonical_duplicate(live)
             ranked = ranked[:12]

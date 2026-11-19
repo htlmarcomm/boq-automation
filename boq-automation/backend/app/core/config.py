@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     excluded_brands: str = "Daikin"
     # Model series of the excluded brands that the Item Master does not reveal (it finds most itself).
     excluded_model_prefixes: str = ""
+    # Further words treated exactly like an excluded brand, in any spelling ("Multikit", "Multi Kit",
+    # "MULTI-KIT"): records naming them are never used, and a BOQ line naming them gets no new mapping.
+    excluded_terms: str = "Multikit"
+    # JSON list replacing, disabling or adding business mapping rules (services/ai_matching/rules.py).
+    mapping_rules_json: str = ""
     enabled_cost_sheet_types: str = "Highside Supply,Highside Installation,Lowside Supply,Lowside Installation"
     cors_origins: str = "http://localhost:5173"
 

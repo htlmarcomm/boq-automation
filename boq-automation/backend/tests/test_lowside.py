@@ -295,7 +295,7 @@ def test_lowside_export_inserts_typed_yellow_rows_below_parents(sample_master, t
     header = [ws.cell(1, i).value for i in range(1, ws.max_column + 1)]
     item_col, type_col = header.index("Component Item No.") + 1, header.index("Cost Sheet Type") + 1
     rows = [(ws.cell(r, 2).value, ws.cell(r, item_col).value, ws.cell(r, type_col).value,
-             ws.cell(r, 1).fill.fgColor.rgb) for r in range(2, ws.max_row + 1)]
+             ws.cell(r, 2).fill.fgColor.rgb) for r in range(2, ws.max_row + 1)]  # the Item Brief cell
     texts = [x[0] for x in rows]
     # Both components of line 1 sit directly below it, one after the other, highlighted.
     i = texts.index(body[0][1])

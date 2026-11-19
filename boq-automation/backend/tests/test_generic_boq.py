@@ -136,8 +136,9 @@ def test_export_inserts_components_below_their_item(generic, tmp_path, indexes):
     # Formulas follow their rows and the total still covers every item.
     assert ws.cell(9, 6).value == "=D9*E9" and ws.cell(14, 6).value == "=D14*E14"
     assert ws.cell(15, 6).value == "=SUM(F5:F14)"
-    # The whole new row is yellow; original rows keep their own fill.
-    assert all(ws.cell(8, c).fill.fgColor.rgb == "FFFFFF00" for c in range(1, 9))
+    # Only the new row's Item Brief (description column) is yellow; original rows keep their own fill.
+    assert ws.cell(8, 2).fill.fgColor.rgb == "FFFFFF00"
+    assert not any(ws.cell(8, c).fill.fgColor.rgb == "FFFFFF00" for c in range(1, 9) if c != 2)
     assert ws.cell(7, 2).fill.fgColor.rgb != "FFFFFF00"
 
     # Re-reading the export recognises the component rows as children, not BOQ items.
@@ -425,4 +426,5 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
         assert ws.cell(1, 5).value == "Component Item No." and ws.cell(1, 6).value == "Cost Sheet Type"
         assert ws.cell(3, 5).value == "CO-01383" and ws.cell(3, 6).value == "Highside Supply"
         assert ws.cell(4, 2).value == "1.59 TR FXKQ50ARV16" and ws.cell(5, 5).value is None
-        assert ws.cell(3, 1).fill.fgColor.rgb == "FFFFFF00" and ws.cell(2, 1).fill.fgColor.rgb != "FFFFFF00"
+        assert ws.cell(3, 2).fill.fgColor.rgb == "FFFFFF00" and ws.cell(3, 1).fill.fgColor.rgb != "FFFFFF00"
+        assert ws.cell(2, 2).fill.fgColor.rgb != "FFFFFF00"

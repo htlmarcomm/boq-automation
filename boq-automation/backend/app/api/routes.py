@@ -19,8 +19,8 @@ from app.models.tables import (
     ItemMasterUpload, KnowledgeComponent, KnowledgeParent, KytesExport, MappingApproval, ProcessingHistory, User,
 )
 from app.schemas import api as s
-from app.services import jobs, kytes_service, projects
-from app.services.item_master import store as item_master_store
+from app.services import jobs, kytes_service, metrics, projects
+from app.services.item_master import exclusions, store as item_master_store
 from app.services.excel_export import kytes
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
 from app.services.boq_parser.parser import parse_boq, parse_generic
@@ -63,6 +63,10 @@ def _save(db, job_id: int, user: User) -> None:
 
 
 def _require_eligible(desc: BOQDescription) -> None:
+    excluded = exclusions.term_in(desc.description)
+    if excluded:  # the exclusion covers the parent description too: not even by hand
+        raise HTTPException(409, f"This BOQ description names {excluded}, which is excluded; it gets no "
+                                 "component mapping, manual or automatic.")
     if desc.status == "zero":  # zero quantity or unit: deliberately left without components
         raise HTTPException(409, desc.skip_reason or "No components can be added because the quantity or unit is 0.")
     if desc.status == "incomplete":
@@ -365,6 +369,21 @@ def list_jobs(project_id: int | None = None, db: Session = Depends(get_db), user
     if project_id is not None:
         stmt = stmt.where(ProcessingHistory.project_id == project_id)
     return db.scalars(stmt.order_by(ProcessingHistory.id.desc()).limit(100)).all()
+
+
+@router.get("/metrics/mapping")
+def mapping_metrics(job_id: int | None = None, project_id: int | None = None, limit: int = Query(20, le=100),
+                    db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Coverage and accuracy of mapping runs, per run and in total (services/metrics.py). Compare a
+    run made before an engine change with one made after it on the same BOQ."""
+    if job_id is not None:
+        ids = [job_for(db, user, job_id).id]
+    else:
+        stmt = _scoped(select(ProcessingHistory.id), user, ProcessingHistory.project_id)
+        if project_id is not None:
+            stmt = stmt.where(ProcessingHistory.project_id == project_id)
+        ids = list(db.scalars(stmt.order_by(ProcessingHistory.id.desc()).limit(limit)))
+    return metrics.mapping_metrics(db, ids)
 
 
 @router.get("/jobs/{jid}", response_model=s.JobOut)

@@ -7,6 +7,8 @@ import pandas as pd
 
 from app.services.excel_processor.workbook import ITEM_MASTER_REQUIRED, WorkbookError, open_values
 
+from app.services.ai_matching import rules
+
 from .normalize import Attrs, canon, extract_attrs, infer_from_models, is_deprecated, looks_like_installation, tokens
 
 
@@ -32,6 +34,11 @@ class Component:
     # Set when the record's own wording contradicts its master Cost Sheet Type and it is filed under
     # the type its function says instead (see contextual_type). Never set over verified knowledge.
     type_note: str = ""
+    # Supply and installation in one record ("SITC COLLAR DAMPER"): it answers a line asking for
+    # both, never a line asking for one of them.
+    combined: bool = False
+    # The business rule whose work this record is ("dismantling"): it answers only lines of that work.
+    work: str = ""
 
     @property
     def original_cost_sheet_type(self) -> str:
@@ -85,9 +92,20 @@ def enrich(c: Component) -> None:
         c.attrs.brands |= more.brands
         if not re.search(r"\bFOR\b", c.canon_brief):  # "FILTER FOR <model>" is an accessory
             infer_from_models(c.attrs)  # a model found only in the Description / Model column
+    if not (c.attrs.sizes or c.attrs.soft_sizes or c.attrs.dims) and re.search(r"\b(?:PIPE|TUBE|DUCT|CABLE)", c.canon_brief):
+        # A pipe brief that repeats no diameter ("MS PIPE"): the structured Size column may state it.
+        # Only for such items: elsewhere the column holds slot counts and other figures.
+        size = _clean(c.raw.get("Size"))
+        if re.fullmatch(r"\d+(?:\.\d+)?", size) and float(size) > 0:
+            c.attrs.sizes.add(float(size))
+        elif size:
+            c.attrs.sizes |= extract_attrs(size).sizes
     c.token_set = set(tokens(c.canon_brief))
     c.deprecated = is_deprecated(c.item_brief)
-    c.install_like = looks_like_installation(c.item_brief)
+    c.combined = rules.is_combined(c.item_brief)
+    c.work = rules.work_rule(c.item_brief)
+    # Dismantling or lifting & shifting is labour, whatever the record's wording.
+    c.install_like = (looks_like_installation(c.item_brief) or bool(c.work)) and not c.combined
 
 
 def reclassified(c: Component, cost_sheet_type: str) -> Component:
@@ -109,6 +127,11 @@ def contextual_type(c: Component) -> tuple[str, str] | None:
     work filed under a supply type is the same group's installation type. None when it agrees."""
     from app.core.cost_sheets import REGISTRY, type_for
 
+    if c.combined:
+        return None  # supply and installation in one record stays where the master files it
+    found = rules.work_type_for(c.item_brief, c.cost_sheet_type, REGISTRY)
+    if found is not None:
+        return found
     t = REGISTRY.get(c.cost_sheet_type)
     if t is None or t.activity != "supply" or not _INSTALL_WORK_RE.search(c.canon_brief):
         return None

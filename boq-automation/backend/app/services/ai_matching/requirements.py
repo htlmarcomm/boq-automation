@@ -12,6 +12,8 @@ from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.parser import SalesLine
 from app.services.item_master.normalize import Attrs, canon, extract_attrs, tokens
 
+from .rules import names_no_object
+
 CLAUSE_RE = re.compile(
     r"\b(?:ALONG\s*WITH|COMPLETE\s+WITH|COMPLETE\s+IN\s+ALL|INCLUSIVE\s+OF|INCLUDING|INCL\.?|WITH(?!OUT)"
     r"|CONSISTING\s+OF|CONSISTS\s+OF|COMPRISING(?:\s+OF)?|COMPRISES)\b"
@@ -70,6 +72,9 @@ class ScopeItem:
     line_tokens: set[str] = field(default_factory=set)  # every word the line and section use
     attrs: Attrs | None = None  # this item's own technical requirements
     is_head: bool = False  # the line's main component (model rules apply to it)
+    combined: bool = False  # searches records that are supply and installation in one (SITC)
+    rules: object = None  # rules.LineRules recognised for the line, when the item answers them
+    line_canon: str = ""  # the line's canonical text, for rule filters that look at it
 
 
 @dataclass
@@ -83,13 +88,21 @@ class Requirement:
     additional: list[str]
     included: list[str]
     scope_items: list[ScopeItem] = field(default_factory=list)
+    head: str = ""  # canonical subject of the line (what its main scope item searches for)
+    line_tokens: set[str] = field(default_factory=set)
+    stated_activities: list[str] = field(default_factory=list)  # what the wording itself says
+    rules: list[str] = field(default_factory=list)  # business rules applied (rules.py ids)
+    generic_object: bool = False  # the line names no equipment or system ("SITC of the above")
 
     def as_dict(self) -> dict:
-        return {
+        out = {
             "component": self.component, "specification": self.specification,
             "activities": self.activities, "additional_requirements": self.additional,
             "included_in_line": self.included, **self.attrs.as_dict(),
         }
+        if self.rules:
+            out["mapping_rules"] = list(self.rules)
+        return out
 
 
 def strip_activity(text: str) -> str:
@@ -165,15 +178,8 @@ def precedent_key(text: str, context: list[str]) -> str:
     return f"{canon(text)}|{canon(context[0]) if context else ''}"
 
 
-def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]:
-    """Supply and/or installation. A line that states its own Cost Sheet Type (a Sales BOM
-    parent row) needs that type's activity only: verified BOQs keep supply and installation on
-    separate rows, even when both rows are worded "supply and installation of ...". Otherwise
-    from the nearest text that says so, without scope the text excludes ("supply by client",
-    "installation by others", "supply only")."""
-    stated = REGISTRY.get(cost_sheet_type)
-    if stated is not None:
-        return [stated.activity]
+def stated_activities(own: str, context: list[str]) -> list[str]:
+    """Activities the wording names, nearest text first; empty when none does."""
     for text in [own, *context]:
         no_supply, no_install = bool(NO_SUPPLY_RE.search(text)), bool(NO_INSTALL_RE.search(text))
         found = []
@@ -185,8 +191,19 @@ def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]
             found.append("supply")
         if found:
             return found
-    t = REGISTRY.get(cost_sheet_type)
-    return [t.activity] if t else ["supply"]
+    return []
+
+
+def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]:
+    """Supply and/or installation. A line that states its own Cost Sheet Type (a Sales BOM
+    parent row) needs that type's activity only: verified BOQs keep supply and installation on
+    separate rows, even when both rows are worded "supply and installation of ...". Otherwise
+    from the nearest text that says so, without scope the text excludes ("supply by client",
+    "installation by others", "supply only")."""
+    stated = REGISTRY.get(cost_sheet_type)
+    if stated is not None:
+        return [stated.activity]
+    return stated_activities(own, context) or ["supply"]
 
 
 def head_noun_tokens(subject: str) -> list[str]:
@@ -219,8 +236,10 @@ def build_requirement(line: SalesLine) -> Requirement:
     # The nearest section supplies the subject when the line is only a specification ("40mm",
     # "18 HP (Top Discharge)") or a model under an equipment heading ("2.01 TR FXKQ63ARV16").
     spec_only = _is_spec_only(strip_activity(own_head))
+    # "SITC of the above", "Supply of equipment": the line names no equipment or system of its own.
+    generic = not spec_only and not (attrs_own.models or attrs_own.capacity or attrs_own.sizes or attrs_own.dims)         and names_no_object(head_noun_tokens(strip_activity(own_head)))
     parent = ctx[0] if ctx else ""
-    if parent and (spec_only or attrs_own.models or _names_no_component(own_head, attrs_own)):
+    if parent and (spec_only or generic or attrs_own.models or _names_no_component(own_head, attrs_own)):
         parent_head, parent_extras = _fold_specs(*split_clauses_typed(parent))
         head = f"{strip_activity(parent_head)} {strip_activity(own_head)}".strip()
         # A heading's accessories ("...; with thermostat") describe the whole group of units
@@ -251,12 +270,22 @@ def build_requirement(line: SalesLine) -> Requirement:
 
     req = Requirement(text=own_raw, specification=own_raw if spec_only else "", context=line.context,
                       component=head.title(), activities=activities, attrs=attrs,
-                      additional=additional, included=included)
-    line_tokens = set(tokens(WITHOUT_RE.sub(" ", head))) | set(tokens(WITHOUT_RE.sub(" ", own_head)))
-    req.scope_items = _scope_items(req, head, additional)
-    for item in req.scope_items:
-        item.line_tokens = line_tokens | set(item.head_tokens)
+                      additional=additional, included=included, head=head,
+                      stated_activities=stated_activities(own, ctx))
+    # SITC / supply / installation "of the above" with no heading to say of what: nothing to search for.
+    figures = attrs_own.models or attrs_own.capacity or attrs_own.sizes or attrs_own.dims
+    req.generic_object = not parent and not figures and (generic or spec_only) \
+        and bool(stated_activities(own, []))
+    req.line_tokens = set(tokens(WITHOUT_RE.sub(" ", head))) | set(tokens(WITHOUT_RE.sub(" ", own_head)))
+    rebuild_scope_items(req)
     return req
+
+
+def rebuild_scope_items(req: Requirement) -> None:
+    """(Re)derive the scope items from the requirement, after its activities changed."""
+    req.scope_items = _scope_items(req, req.head, req.additional)
+    for item in req.scope_items:
+        item.line_tokens = req.line_tokens | set(item.head_tokens)
 
 
 _PIPE_CONTEXT_RE = re.compile(r"\bPIPE\b|\bTUBE\b|\bGAS\b.*\bLIQUID\b|\bLIQUID\b.*\bGAS\b")

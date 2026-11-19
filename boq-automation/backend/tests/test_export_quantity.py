@@ -69,7 +69,8 @@ def test_every_component_of_a_parent_gets_the_parents_quantity_and_unit(tmp_path
         assert isinstance(qty(r), (int, float))  # a real number, not text
         assert ws.cell(r, 3).value == ws.cell(5 if r < 8 else 8, 3).value  # the parent's unit, as written
         assert ws.cell(r, 4).number_format == "0.00"  # displays like the parent's quantity
-        assert all(ws.cell(r, c).fill.fgColor.rgb == YELLOW for c in range(1, 7))  # whole row, incl. new columns
+        assert ws.cell(r, 2).fill.fgColor.rgb == YELLOW  # the Item Brief cell only
+        assert not any(ws.cell(r, c).fill.fgColor.rgb == YELLOW for c in range(1, 7) if c != 2)
     assert ws.cell(5, 4).fill.fgColor.rgb != YELLOW  # the parent keeps its own look
     assert info["columns"]["quantity"] == "D" and info["columns"]["unit"] == "C"
     assert [ws.cell(r, 3).value for r in (6, 7, 9)] == ["Set", "Set", "Nos"]
@@ -141,7 +142,7 @@ def test_google_sheets_split_quantity_columns(tmp_path, indexes):
     assert [sheet.cell(parent, c).value for c in (3, 4)] == [9, 7]  # the parent's level figures are untouched
     assert all(sheet.cell(parent + 1, c).value is None for c in (3, 4))  # the level figures are not copied
     assert [sheet.cell(parent + k, 6).value for k in (0, 1, 2)] == ["Sets"] * 3  # unit: the parent's, as written
-    assert sheet.cell(parent + 1, 5).fill.fgColor.rgb == YELLOW
+    assert sheet.cell(parent + 1, 2).fill.fgColor.rgb == YELLOW and sheet.cell(parent + 1, 5).fill.fgColor.rgb != YELLOW
 
 
 def test_exported_file_reads_back_with_components_as_children(tmp_path, indexes):

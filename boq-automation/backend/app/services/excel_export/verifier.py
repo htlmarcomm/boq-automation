@@ -229,7 +229,7 @@ def _verify_placement(source, output, sheet: str, info: dict, errors: list, chec
       * each parent's new components sit immediately below that parent's block (its own row
         and any rows that already belonged to it), consecutively, with no other BOQ item
         in between, and in the original order of the parents;
-      * every inserted row is filled yellow across the whole row;
+      * on every inserted row the Item Brief cell, and only that cell, is filled yellow;
       * the parent rows and their pre-existing rows keep their own fill (not yellow-washed)."""
     blocks = info.get("blocks") or []
     if not blocks:
@@ -238,6 +238,7 @@ def _verify_placement(source, output, sheet: str, info: dict, errors: list, chec
     mapping = info["row_mapping"]
     lines = info.get("line_rows") or []
     last_col = int(info.get("fill_columns") or 1)
+    brief = info.get("highlight_column") or "D"
     wb_out = openpyxl.load_workbook(output, read_only=True)
     wb_src = openpyxl.load_workbook(source, read_only=True)
     try:
@@ -262,9 +263,12 @@ def _verify_placement(source, output, sheet: str, info: dict, errors: list, chec
                 problems.append(f"Row {p}: its components are not directly above what followed the parent")
             for r in rows:
                 cells = next(out.iter_rows(min_row=r, max_row=r, max_col=last_col), ())
-                bad = [c.coordinate for c in cells if _fill(c) != ("solid", YELLOW)]
-                if len(cells) < last_col or bad:
-                    problems.append(f"Inserted row {r} is not yellow across the row ({', '.join(bad[:3]) or 'cells missing'})")
+                at = {getattr(c, "column_letter", None): c for c in cells}
+                if brief not in at or _fill(at[brief]) != ("solid", YELLOW):
+                    problems.append(f"Inserted row {r}: its Item Brief cell ({brief}{r}) is not yellow")
+                others = [c.coordinate for col, c in at.items() if col != brief and _fill(c) == ("solid", YELLOW)]
+                if others:
+                    problems.append(f"Inserted row {r}: only the Item Brief cell may be yellow ({', '.join(others[:3])})")
             inserted_total += k
             # The parent and the rows that already belonged to it keep their original fill.
             for r in range(p, end + 1):

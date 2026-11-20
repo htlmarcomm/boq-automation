@@ -113,3 +113,21 @@ def check(unit: str, qty_state: str, qty_raw: str, zero_rule: str = "skip") -> E
         which = "both" if zero_unit and zero_qty else "unit" if zero_unit else "quantity"
         return Eligibility(False, ZERO_MESSAGES[which], zero=which)
     return Eligibility(True)
+
+
+def check_row(row) -> Eligibility:
+    """check() for a parsed BoqRow, carrying its Unit/Qty interchange note (see units.py).
+
+    A corrected interchange is checked on the corrected values and, when mapped, every suggestion
+    carries the note so the engineer sees where the quantity came from. A possible interchange
+    that was not corrected keeps the existing rule, and the skip reason says what to check."""
+    ok = check(row.uom, row.qty_state, row.qty_raw)
+    note = getattr(row, "unit_qty_note", "")
+    fix = getattr(row, "unit_qty_fix", "")
+    if not note:
+        return ok
+    if ok.eligible and fix == "swapped":
+        ok.flag = note
+    elif not ok.eligible:
+        ok.reason = f"{ok.reason} {note}" if fix == "review" else f"{ok.reason} ({note})"
+    return ok

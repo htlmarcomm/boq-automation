@@ -401,7 +401,7 @@ def _run(job_id: int, ai_client=None) -> None:
                     continue
                 # Mandatory: unit AND quantity on this line itself, or it is never matched.
                 # A zero quantity or unit is skipped entirely: status "zero", not a mapping failure.
-                ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw)
+                ok = eligibility.check_row(line.row)
                 if not ok.eligible:
                     if ok.zero:
                         skipped_zero[ok.zero] += 1
@@ -582,6 +582,8 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
     if "quantity" in edited:
         line.row.billable_qty, line.row.qty_state, line.row.qty_raw = desc.quantity, \
             ("valid" if desc.quantity else "zero"), f"{desc.quantity:g}"
+    if "uom" in edited or "quantity" in edited:  # the engineer's values replace the BOQ's, and its note
+        line.row.unit_qty_fix = line.row.unit_qty_note = ""
     cfg = job.config
     engine = _engine(db, job, ai_client)
     if desc.requirements_edited:
@@ -592,7 +594,7 @@ def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) ->
             # Leading, so an engineer's figure wins over the one in the BOQ. Local to this
             # parse: the workbook's description is never changed.
             line.row.description = f"{note.strip()} {line.row.text}"
-    ok = eligibility.check(line.row.uom, line.row.qty_state, line.row.qty_raw)
+    ok = eligibility.check_row(line.row)
     if not ok.eligible:  # the BOQ is the same file, so this only guards against a changed rule
         raise ValueError(ok.reason)
     result = engine.match_line(line)

@@ -214,7 +214,10 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
                          "item_no": plan.item_no, "item_brief": plan.item_brief,
                          "cost_sheet_type": plan.cost_sheet_type, "class_name": plan.class_name,
                          "quantity": lines[plan.parent_row].row.billable_qty if qty_col else None,
-                         "unit": lines[plan.parent_row].row.uom if unit_col else None})
+                         "unit": lines[plan.parent_row].row.uom if unit_col else None,
+                         # The item row keeps its cells as written; their Unit and Qty are the other
+                         # way round when the parser corrected an interchange.
+                         "parent_swapped": lines[plan.parent_row].row.unit_qty_fix == "swapped"})
     return {"format": "generic", "expected": expected, "sheet_part": part, "header_row": header_row,
             "row_mapping": mapping, "added_rows": added, "added_columns": added_cols,
             "columns": {"description": desc_col, **letters, **({"quantity": qty_col} if qty_col else {}),

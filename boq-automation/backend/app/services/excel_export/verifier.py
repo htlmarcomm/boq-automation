@@ -182,15 +182,20 @@ def _verify_generic(source, output, sheet: str, info: dict, item_master: dict, e
                                  ("cost_sheet_type", "Cost Sheet Type", e["cost_sheet_type"])):
             if got(key) != want:
                 errors.append(f"Row {e['row']}: {label} is {got(key)!r}, expected {want!r}")
+        # A corrected Unit/Qty interchange: the item row's quantity is in its Unit cell and its unit
+        # in its Quantity cell; the component rows carry them the right way round.
+        swapped = e.get("parent_swapped") and "quantity" in col and "unit" in col
+        qty_at = col["unit"] if swapped else col.get("quantity")
+        unit_at = col["quantity"] if swapped else col.get("unit")
         if "quantity" in col and e.get("quantity") is not None:
             parent = b_rows.get(e["parent_row"], ())
-            parent_qty = parent[col["quantity"]] if len(parent) > col["quantity"] else None
+            parent_qty = parent[qty_at] if len(parent) > qty_at else None
             got_qty = got("quantity")
             if not _same_number(got_qty, e["quantity"]) or not _same_number(parent_qty, e["quantity"]):
                 errors.append(f"Row {e['row']}: quantity is {got_qty!r}, expected the parent item's {e['quantity']!r}")
         if "unit" in col and e.get("unit"):
             parent = b_rows.get(e["parent_row"], ())
-            parent_unit = parent[col["unit"]] if len(parent) > col["unit"] else None
+            parent_unit = parent[unit_at] if len(parent) > unit_at else None
             got_unit = got("unit")
             if str(got_unit or "").strip() != e["unit"] or str(parent_unit or "").strip() != e["unit"]:
                 errors.append(f"Row {e['row']}: unit is {got_unit!r}, expected the parent item's {e['unit']!r}")

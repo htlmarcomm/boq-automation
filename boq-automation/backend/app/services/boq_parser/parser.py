@@ -15,9 +15,45 @@ import re
 
 from app.services.boq_parser.eligibility import quantity_state
 from app.services.boq_parser.layout import detect_layout, validate_layout
+from app.services.boq_parser.units import UnitQty, interpret, learnable_unit
 from app.services.excel_processor.workbook import BOQ_REQUIRED, WorkbookError, find_header, open_values
 
 CHILD_CLASSES = {"Component", "Installation"}
+
+
+def _unit_qty(unit_cell, qty_cell, learned, detect: bool = True) -> dict:
+    """BoqRow fields for one row's unit and quantity, a clear Unit/Qty interchange corrected."""
+    u = interpret(unit_cell, qty_cell, learned) if detect else UnitQty(unit_cell, qty_cell)
+    q = u.qty
+    return {"uom": u.unit, "billable_qty": _num(q) or 0.0, "qty_raw": _s(q), "qty_state": quantity_state(q)[0],
+            "source_unit": _s(unit_cell), "source_qty": _s(qty_cell),
+            "unit_qty_fix": "" if u.status == "ok" else u.status, "unit_qty_note": u.note}
+
+
+def _learned_units(rows, unit_of, qty_of) -> frozenset[str]:
+    """Units this BOQ already writes correctly: text in the Unit column beside a numeric quantity."""
+    return frozenset(k for v in rows if (k := learnable_unit(unit_of(v), qty_of(v))))
+
+
+def _unit_qty_warnings(rows: list["BoqRow"], lines_only: bool = True) -> list[str]:
+    """One message for corrected rows and one for rows to check, so they are seen at upload."""
+    pick = [r for r in rows if r.unit_qty_fix and (r.sales_item == "Y" or not lines_only)]
+    out = []
+    swapped = [r.row for r in pick if r.unit_qty_fix == "swapped"]
+    review = [r.row for r in pick if r.unit_qty_fix == "review"]
+    lines = sum(1 for r in rows if r.sales_item == "Y" or not lines_only)
+
+    def listing(nums):
+        return ", ".join(map(str, nums[:12])) + (f" and {len(nums) - 12} more" if len(nums) > 12 else "")
+    if swapped:
+        whole = " Every BOQ item is affected: the Unit and Qty column headings may be the wrong way round." \
+            if len(swapped) == lines and lines > 2 else ""
+        out.append(f"Unit and Qty were interchanged on {len(swapped)} BOQ item(s) (rows {listing(swapped)}); "
+                   f"the number was read as the quantity and the text as the unit.{whole}")
+    if review:
+        out.append(f"{len(review)} BOQ item(s) may have Unit and Qty interchanged but were not changed "
+                   f"(rows {listing(review)}); check them.")
+    return out
 
 
 @dataclass
@@ -42,6 +78,12 @@ class BoqRow:
     # specification rows folded into a line, each exactly as written.
     parent_row: int = 0
     specs: list[str] = field(default_factory=list)
+    # Unit / Quantity cells exactly as written in the source, and whether they were read the other
+    # way round (see units.py): "" as written | "swapped" corrected | "review" possibly swapped.
+    source_unit: str = ""
+    source_qty: str = ""
+    unit_qty_fix: str = ""
+    unit_qty_note: str = ""
 
     @property
     def text(self) -> str:
@@ -122,7 +164,10 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
 
     rows: list[BoqRow] = []
     warnings: list[str] = []
-    for r, v in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
+    data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
+    wb.close()
+    learned = _learned_units(data, lambda v: at(v, "Qty UOM"), lambda v: at(v, "Billable Qty"))
+    for r, v in enumerate(data, start=header_row + 1):
         uno = _s(at(v, "Unique No"))
         if not uno:
             if _s(at(v, "Item Brief")):
@@ -133,12 +178,11 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
             parent_no=_s(at(v, "ParentUniqueNo")) or derive_parent(uno),
             cust_ref=_s(at(v, "Cust Ref No.")), item_brief=_s(at(v, "Item Brief")),
             description=_s(at(v, "Description")), sales_item=_s(at(v, "Sales Item")).upper(),
-            cost_sheet_type=_s(at(v, "Cost Sheet Type")), billable_qty=_f(at(v, "Billable Qty")),
-            uom=_s(at(v, "Qty UOM")), cost=_f(at(v, "Cost")),
+            cost_sheet_type=_s(at(v, "Cost Sheet Type")), cost=_f(at(v, "Cost")),
             class_name=_s(at(v, "ClassName")), item_no=_s(at(v, "Item No.")),
-            qty_raw=_s(at(v, "Billable Qty")), qty_state=quantity_state(at(v, "Billable Qty"))[0],
+            **_unit_qty(at(v, "Qty UOM"), at(v, "Billable Qty"), learned),
         ))
-    wb.close()
+    warnings.extend(_unit_qty_warnings(rows))
 
     by_no: dict[str, BoqRow] = {}
     for x in rows:
@@ -244,7 +288,10 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     prev_kind = ""
     last_line: SalesLine | None = None
     has_qty = "quantity" in cols
-    for r, v in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
+    data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
+    learned = _learned_units(data, lambda v: at(v, "unit"), lambda v: at(v, "quantity")) \
+        if "unit" in cols and has_qty else frozenset()
+    for r, v in enumerate(data, start=header_row + 1):
         desc = _s(at(v, "description"))
         mapped = _s(at(v, "mapped_item_no"))
         # A component row under its item: no quantity and no unit, or (as exported by this app) the
@@ -271,10 +318,10 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             prev_kind = "total"
             continue
         serial = _s(at(v, "serial"))
-        qty_cell = at(v, "quantity")
-        qty_state, _ = quantity_state(qty_cell)
-        qty = _num(qty_cell)
-        unit = _s(at(v, "unit"))
+        # Unit and quantity, a clear interchange of the two cells corrected (units.py). Only when
+        # both columns are known: with one of them missing there is nothing to interchange.
+        uq = _unit_qty(at(v, "unit"), at(v, "quantity"), learned, detect="unit" in cols and has_qty)
+        qty_state, unit = uq["qty_state"], uq["uom"]
         rate, amount = _num(at(v, "rate")), _num(at(v, "amount"))
         # Headings never carry a unit, quantity or price; an item does even when its quantity is 0
         # (not required in this revision of the BOQ, but still a line the client prices).
@@ -283,8 +330,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         is_line = bool(qty_state != "missing" or unit or (rate and rate > 0) or (amount and amount > 0))
         row = BoqRow(row=r, unique_no=serial or f"R{r}", parent_no="", cust_ref=serial, item_brief="",
                      description=desc, sales_item="Y" if is_line else "N",
-                     cost_sheet_type=_s(at(v, "cost_sheet_type")), billable_qty=qty or 0.0, uom=unit, cost=0.0,
-                     class_name="", item_no="", qty_raw=_s(qty_cell), qty_state=qty_state)
+                     cost_sheet_type=_s(at(v, "cost_sheet_type")), cost=0.0, class_name="", item_no="", **uq)
         rows.append(row)
         if is_line:
             row.parent_row = stack[-1][1].row if stack else 0
@@ -323,4 +369,5 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     if not lines:
         unit_hint = "quantity" if has_qty else "unit, rate or amount"
         warnings.append(f"No BOQ items were found: no row below the headings has a {unit_hint} value.")
+    warnings.extend(_unit_qty_warnings(rows))
     return ParsedBoq(ws.title, header_row, rows, lines, warnings, layout)

@@ -15,6 +15,7 @@ import re
 
 from app.services.boq_parser.eligibility import quantity_state
 from app.services.boq_parser.layout import detect_layout, validate_layout
+from app.services.boq_parser.locations import find_plan
 from app.services.boq_parser.units import UnitQty, interpret, learnable_unit
 from app.services.excel_processor.workbook import BOQ_REQUIRED, WorkbookError, find_header, open_values
 
@@ -84,6 +85,10 @@ class BoqRow:
     source_qty: str = ""
     unit_qty_fix: str = ""
     unit_qty_note: str = ""
+    # True when the item's quantity is the sum of its location columns (a BOQ with no total column, see
+    # locations.py); column_qty is then the figure in the layout's quantity column itself (None: blank).
+    qty_from_locations: bool = False
+    column_qty: float | None = None
 
     @property
     def text(self) -> str:
@@ -116,6 +121,7 @@ class ParsedBoq:
     lines: list[SalesLine]
     warnings: list[str]
     layout: dict | None = None
+    locations: object = None  # LocationPlan of a generic BOQ with floor / level quantities, else None
 
 
 def _s(v) -> str:
@@ -291,16 +297,30 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
     learned = _learned_units(data, lambda v: at(v, "unit"), lambda v: at(v, "quantity")) \
         if "unit" in cols and has_qty else frozenset()
+    # Floor / level / block quantities beside the quantity column (locations.py), read for every row of
+    # the sheet so items of one level are found wherever they sit.
+    plan = None
+    if has_qty and require_unit_qty:
+        head = [list(x) for x in ws.iter_rows(min_row=1, max_row=header_row + 1, values_only=True)]
+        plan, note = find_plan(head, header_row, cols["quantity"])
+        if note:
+            warnings.append(note)
+    row_figures: dict[int, list[float]] = {}
+    figure_problems: dict[int, str] = {}
     for r, v in enumerate(data, start=header_row + 1):
         desc = _s(at(v, "description"))
         mapped = _s(at(v, "mapped_item_no"))
         # A component row under its item: no quantity and no unit, or (as exported by this app) the
         # item's own quantity and unit repeated, with no serial number of its own.
         unit_here = _s(at(v, "unit"))
+        # (In a BOQ whose quantity is the sum of its location columns, the quantity column's own figure.)
+        want_qty = None if last_line is None else (
+            last_line.row.column_qty if last_line.row.qty_from_locations else last_line.row.billable_qty)
+        here = quantity_state(at(v, "quantity"))[0]
         repeats_parent = (last_line is not None and not _s(at(v, "serial"))
                           and unit_here.lower() in ("", last_line.row.uom.lower())
-                          and quantity_state(at(v, "quantity"))[0] == "valid"
-                          and _num(at(v, "quantity")) == last_line.row.billable_qty)
+                          and ((here in ("valid", "zero") and _num(at(v, "quantity")) == want_qty)
+                               or (here == "missing" and want_qty is None)))
         below = layout.get("components_below") or repeats_parent or (
             quantity_state(at(v, "quantity"))[0] == "missing" and not _s(at(v, "unit")))
         if mapped and last_line is not None and below:
@@ -320,7 +340,18 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         serial = _s(at(v, "serial"))
         # Unit and quantity, a clear interchange of the two cells corrected (units.py). Only when
         # both columns are known: with one of them missing there is nothing to interchange.
-        uq = _unit_qty(at(v, "unit"), at(v, "quantity"), learned, detect="unit" in cols and has_qty)
+        qty_cell, column_qty, from_locations = at(v, "quantity"), None, False
+        if plan is not None:
+            figs, problem = plan.figures(v)
+            if problem:
+                figure_problems[r] = problem
+            elif figs:
+                row_figures[r] = figs
+                if plan.total_column is None:  # no total column: the item's quantity is its locations' sum
+                    column_qty, qty_cell, from_locations = _num(qty_cell), sum(figs), True
+            if plan.total_column not in (None, cols["quantity"]):  # the total sits beside the quantity column
+                qty_cell = v[plan.total_column] if plan.total_column < len(v) else None
+        uq = _unit_qty(at(v, "unit"), qty_cell, learned, detect="unit" in cols and has_qty)
         qty_state, unit = uq["qty_state"], uq["uom"]
         rate, amount = _num(at(v, "rate")), _num(at(v, "amount"))
         # Headings never carry a unit, quantity or price; an item does even when its quantity is 0
@@ -331,6 +362,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         row = BoqRow(row=r, unique_no=serial or f"R{r}", parent_no="", cust_ref=serial, item_brief="",
                      description=desc, sales_item="Y" if is_line else "N",
                      cost_sheet_type=_s(at(v, "cost_sheet_type")), cost=0.0, class_name="", item_no="", **uq)
+        row.qty_from_locations, row.column_qty = from_locations, column_qty
         rows.append(row)
         if is_line:
             row.parent_row = stack[-1][1].row if stack else 0
@@ -370,4 +402,40 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         unit_hint = "quantity" if has_qty else "unit, rate or amount"
         warnings.append(f"No BOQ items were found: no row below the headings has a {unit_hint} value.")
     warnings.extend(_unit_qty_warnings(rows))
-    return ParsedBoq(ws.title, header_row, rows, lines, warnings, layout)
+    if plan is not None:
+        plan = _assign_figures(plan, lines, row_figures, figure_problems, warnings)
+    return ParsedBoq(ws.title, header_row, rows, lines, warnings, layout, locations=plan)
+
+
+def _assign_figures(plan, lines: list[SalesLine], figures: dict[int, list[float]], problems: dict[int, str],
+                    warnings: list[str]):
+    """Each BOQ item's location figures, used only when they are clear (see locations.py)."""
+    for line in lines:
+        x = line.row
+        if x.row in problems:
+            plan.unsplit[x.row] = problems[x.row]
+            continue
+        figs = figures.get(x.row)
+        if not figs:
+            continue  # no location figures: the item stays as it is
+        if plan.total_column is not None:
+            total = x.billable_qty if x.qty_state in ("valid", "zero") else None
+            if total is None:
+                plan.unsplit[x.row] = f"its total quantity ('{x.qty_raw}') is not a number"
+                continue
+            if abs(sum(figs) - total) > 1e-6 * max(1.0, abs(total)):
+                plan.unsplit[x.row] = (f"its location quantities ({' + '.join(f'{f:g}' for f in figs)} = "
+                                       f"{sum(figs):g}) do not add up to its total {total:g}")
+                continue
+        plan.quantities[x.row] = figs
+    if not plan.quantities and not plan.unsplit:
+        return None
+    if plan.quantities:
+        warnings.append(f"Location-wise quantities found for {len(plan.quantities)} BOQ item(s): "
+                        f"{plan.describe()}. The Kytes export groups these items by location.")
+    if plan.unsplit:
+        rows = sorted(plan.unsplit)
+        listed = ", ".join(map(str, rows[:12])) + (f" and {len(rows) - 12} more" if len(rows) > 12 else "")
+        warnings.append(f"Location-wise quantities of {len(rows)} BOQ item(s) are unclear (rows {listed}); they keep "
+                        "their total quantity and are not grouped by location. Check them.")
+    return plan

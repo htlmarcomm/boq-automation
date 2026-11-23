@@ -92,7 +92,7 @@ def enrich(c: Component) -> None:
         c.attrs.brands |= more.brands
         if not re.search(r"\bFOR\b", c.canon_brief):  # "FILTER FOR <model>" is an accessory
             infer_from_models(c.attrs)  # a model found only in the Description / Model column
-    if not (c.attrs.sizes or c.attrs.soft_sizes or c.attrs.dims) and re.search(r"\b(?:PIPE|TUBE|DUCT|CABLE)", c.canon_brief):
+    if not (c.attrs.sizes or c.attrs.soft_sizes or c.attrs.dims) and re.search(r"\b(?:PIPE|TUBE|DUCT)", c.canon_brief):
         # A pipe brief that repeats no diameter ("MS PIPE"): the structured Size column may state it.
         # Only for such items: elsewhere the column holds slot counts and other figures.
         size = _clean(c.raw.get("Size"))

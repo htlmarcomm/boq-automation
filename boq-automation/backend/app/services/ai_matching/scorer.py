@@ -73,8 +73,15 @@ def _same_family(a: set[str], b: set[str]) -> bool:
     return any(a & f and b & f for f in MATERIAL_FAMILIES)
 
 
+# Items that serve equipment without being it: they carry no capacity of their own ("MS STAND - VRV").
+ACCESSORY_WORDS = {"STAND", "STANDS", "FRAME", "BRACKET", "SUPPORT", "SUPPORTS", "CHARGING", "COATING", "SLEEVE",
+                   "SLEEVES", "PAINTING", "ANTI", "TESTING", "LEAK", "VACUUMING", "NITROGEN", "CANVAS", "CANVASS"}
+
+
 def is_equipment(c: Component) -> bool:
     a = c.attrs
+    if c.token_set & ACCESSORY_WORDS and not (a.models or a.capacity):
+        return False
     return bool(a.models or a.forms or a.sides or a.capacity or (c.token_set & EQUIPMENT_WORDS))
 
 
@@ -333,6 +340,17 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         points += 46 * (identity if not model_hit else max(identity, 0.7))
         if item_cov == 1:
             points += 3
+        # The last word of "indoor machine bracket" is the thing; "installation of indoor unit" shares a
+        # modifier with it but is not a bracket.
+        if len(head) >= 2 and not model_hit and not out.functional:
+            if head[-1] in own:
+                points += 6
+            else:
+                points -= 6
+        # "COLLAR DAMPER" for a FIRE DAMPER line: each side has a qualifier the other lacks, so they
+        # are different items that merely share a noun.
+        if (own - item.line_tokens) and (set(head) - own) and not model_hit and not out.functional:
+            points -= 8
         named = sorted(own & set(head))
         out.identity_exact = own == set(head)
         if named:
@@ -373,7 +391,11 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     if size_unstated and strength < STRONG_HISTORY:
         # Rule 7 from the other side: the diameter is never guessed for the line.
         out.score = min(out.score, SIZE_UNSTATED_CAP)
-    if capacity_unstated and strength < STRONG_HISTORY:
+    if capacity_unstated and c.work and item.activity == "installation":
+        # Dismantling or lifting a hi-wall unit is priced the same whatever its capacity; a record that
+        # names the work and the unit type but no capacity stays a normal choice.
+        out.score = max(0, out.score - 4)
+    elif capacity_unstated and strength < STRONG_HISTORY:
         # Price follows capacity, so a capacity-less record stays a candidate an engineer can
         # pick but is never auto-selected for a line that states one.
         out.score = min(out.score, CAPACITY_UNSTATED_CAP)

@@ -14,6 +14,7 @@ export default function ItemMasterCard() {
   const [current, setCurrent] = useState(undefined);
   const [reading, setReading] = useState(null);
   const [unused, setUnused] = useState(null);
+  const [sources, setSources] = useState([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const manage = can("item_master:manage");
@@ -23,6 +24,7 @@ export default function ItemMasterCard() {
       const list = await api.itemMasters();
       setCurrent(list.find((m) => m.is_current || m.status === "ready") ?? null);
       setReading(list.find((m) => m.status === "processing") ?? null);
+      setSources(await api.itemMasterSources());
       if (manage) setUnused(await api.itemMasterUnused());
     } catch (e) { notify(errorText(e), "error"); setCurrent(null); }
   };
@@ -35,9 +37,9 @@ export default function ItemMasterCard() {
 
   async function upload(f) {
     if (current && !(await confirm({
-      title: "Replace the Item Master?", action: "Replace",
-      text: <>Every new BOQ run will use <b>{f.name}</b> instead of {current.filename}. Runs already made keep the Item Master they were made with.
-        Older copies that no run uses are removed.</>,
+      title: "Replace an Item Master file?", action: "Replace",
+      text: <>Every new BOQ run will use <b>{f.name}</b> in place of the stored file of the same kind (Components has CO- codes, Installation has IN- codes);
+        the other file is kept. Runs already made keep the Item Master they were made with.</>,
     }))) return;
     setBusy(true); setProgress(0);
     try {
@@ -68,7 +70,8 @@ export default function ItemMasterCard() {
         <div className="rounded-lg bg-brand-50 p-2 text-brand-600"><Library size={18} /></div>
         <div>
           <h2 className="text-sm font-semibold">Item Master</h2>
-          <p className="mt-0.5 text-sm text-slate-500">One Item Master is used for every BOQ. Upload it here once; upload again only when it changes.</p>
+          <p className="mt-0.5 text-sm text-slate-500">Every BOQ is mapped against the Components and Installation files together. Both are kept on the server;
+            upload a file here only when it changes. It replaces the stored file of its kind (CO- codes: Components, IN- codes: Installation).</p>
         </div>
       </div>
       <div className="space-y-4 px-6 py-5">
@@ -76,10 +79,20 @@ export default function ItemMasterCard() {
           <FileSummary name={current.filename} status="ready"
             meta={`${current.record_count.toLocaleString()} records · ${mb(current.size_bytes)} · uploaded ${dateText(current.created_at)}`} />
         ) : <p className="text-sm text-amber-800">No Item Master yet. Upload it to start mapping BOQs.</p>}
+        {sources.length > 0 && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {sources.map((x) => (
+              <div key={x.kind} className={`rounded-lg border px-3 py-2 text-sm ${x.present ? "border-slate-200 bg-slate-50" : "border-amber-200 bg-amber-50"}`}>
+                <div className="font-medium text-slate-800">{x.label} Item Master</div>
+                <div className="truncate text-xs text-slate-500">{x.present ? `${x.filename} · ${mb(x.size_bytes)}` : "Not attached yet"}</div>
+              </div>
+            ))}
+          </div>
+        )}
         {reading && <FileSummary name={reading.filename} status="processing" meta="Reading records… it becomes the Item Master in use when done." />}
         {manage && (
-          <FileDrop compact accept=".xlsx" label={current ? "Replace the Item Master: drop the new file, or browse" : "Drop the Item Master here, or browse"}
-            hint=".xlsx · the same file again is recognised and not stored twice" busy={busy} progress={progress} onFile={upload} />
+          <FileDrop compact accept=".xlsx" label="Replace a file: drop the Components or Installation workbook, or browse"
+            hint=".xlsx · the kind is recognised from the item codes (CO- / IN-)" busy={busy} progress={progress} onFile={upload} />
         )}
         {manage && unused?.uploads?.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm">

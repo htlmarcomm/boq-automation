@@ -16,14 +16,15 @@ from . import rules as mapping_rules
 from .claude_evaluator import AIUnavailable
 from .requirements import Requirement, ScopeItem, build_requirement, precedent_key, rebuild_scope_items, split_clauses
 from .retrieval import MasterIndexes
-from .scorer import STRONG_HISTORY, Scored, history_strength, score_candidate
+from .scorer import STRONG_HISTORY, Scored, history_strength, identity_tokens, score_candidate
 
 AI_UNAVAILABLE_FLAG = "AI matching was unavailable, so this was chosen by rule scoring"
 MODEL_NOT_FOUND = ("Exact model {models} is not in the Item Master under {target}; "
                    "this is the closest alternative, for review only")
 MIN_SELECT_SCORE = 45  # below this a scope item is reported unmatched, not guessed
 # The master has few installation items, so near-misses are common there; a gap is safer.
-MIN_INSTALL_SCORE = 60
+MIN_INSTALL_SCORE = 48  # installation records are short and generic ("INSTALLATION OF BRACKET"); below the
+# confidence threshold they still go to review, so a lower floor only means a suggestion is shown
 TIE_MARGIN = 3
 # A line the engine believes belongs to a Cost Sheet Type this run does not map is flagged, never
 # given components of another type.
@@ -126,8 +127,28 @@ def line_scope(line: SalesLine, req: Requirement, selected: list[str]) -> tuple[
     return [line.row.cost_sheet_type], ""
 
 
+def _specific(s: Scored, item: ScopeItem) -> float:
+    """How closely the record's own words fit the line: words it shares count, words it adds that the
+    line never mentions ("IDU" for a hi-wall line) count against it."""
+    own = identity_tokens(s.component)
+    return len(own & item.line_tokens) - 0.5 * len(own - item.line_tokens)
+
+
+def _rank_key(item: ScopeItem):
+    """Order for equally scored candidates (scores saturate): the record whose own words appear most
+    in the line is the more specific one ("DISMANTLING HI WALL UNIT" over "DISMANTLING OF IDU" for a
+    hi-wall line), and an installation code answers installation work rather than a supply record."""
+    def key(s: Scored):
+        t = REGISTRY.get(s.component.cost_sheet_type)  # the record's own type says what it is, not its code
+        right_kind = (t.activity == item.activity) if t else (
+            (item.activity == "installation") == s.component.item_no.upper().startswith("IN-"))
+        return (-s.score, -_specific(s, item), 0 if right_kind else 1)
+    return key
+
+
 def _top(o: ScopeOutcome) -> float:
-    return max((x.score for x in o.candidates if not x.rejected), default=0)
+    # A little for specificity, so equally scored groups are told apart by the more specific record.
+    return max((x.score + 0.05 * _specific(x, o.item) for x in o.candidates if not x.rejected), default=0)
 
 
 def _same_record_key(c: Component) -> tuple:
@@ -499,7 +520,7 @@ class MatchingEngine:
             sup, ins = picked(sup_item.label, "supply"), picked(ins_item.label, "installation")
             if sup is not None and ins is not None:
                 continue  # Case A: the scope is represented by its separate components
-            live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
+            live = sorted((s for s in o.candidates if not s.rejected), key=_rank_key(o.item))
             ranked, dupes = _canonical_duplicate(live)
             if not ranked or ranked[0].score < MIN_SELECT_SCORE:
                 continue
@@ -564,7 +585,7 @@ class MatchingEngine:
         """What the engine considered: viable candidates, and the nearest rejections with reasons."""
         out = []
         for o in outcomes:
-            live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
+            live = sorted((s for s in o.candidates if not s.rejected), key=_rank_key(o.item))
             ranked, _ = _canonical_duplicate(live)
             dead = sorted((s for s in o.candidates if s.rejected), key=lambda s: (not s.model_hit, -s.score))
             # Rejections shown: other series of the same model now compete with the generic
@@ -584,7 +605,7 @@ class MatchingEngine:
         for o in outcomes:
             if o.item.combined:
                 continue  # decided by _resolve_combined, against the separate supply and installation picks
-            live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
+            live = sorted((s for s in o.candidates if not s.rejected), key=_rank_key(o.item))
             ranked, dupes = _canonical_duplicate(live)
             optional = o.item.selection_type == "Inferred"
             companion = o.item.label == COMPANION_LABEL
@@ -618,7 +639,7 @@ class MatchingEngine:
         for o in outcomes:
             if o.item.combined:
                 continue
-            live = sorted((s for s in o.candidates if not s.rejected), key=lambda s: -s.score)
+            live = sorted((s for s in o.candidates if not s.rejected), key=_rank_key(o.item))
             ranked, _ = _canonical_duplicate(live)
             ranked = ranked[:12]
             shortlist.append({

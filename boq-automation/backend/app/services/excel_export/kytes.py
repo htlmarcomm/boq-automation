@@ -16,6 +16,7 @@ back and checked against the rows before it can be downloaded.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import warnings
@@ -38,6 +39,7 @@ from app.services.excel_processor.workbook import open_values
 warnings.filterwarnings("ignore", module="openpyxl")
 
 COMPONENT_FILL = "FFFFFF00"  # yellow, as on the components the regular export inserts
+PARENT_FILL = "FFF8CBAD"  # orange: the Item Brief of a BOQ description that has components mapped under it
 # Left empty on every row (the user's choice): the order of the rows carries the hierarchy, and Kytes
 # numbers the tree itself. The tree is still built here, for the order and the checks.
 BLANK_KEYS = ("unique_no", "parent_no", "internal_ref")
@@ -243,7 +245,7 @@ def match_uom(raw: str, allowed: list[str]) -> tuple[str, bool]:
 @dataclass
 class KRow:
     kind: str  # section | item | component
-    origin: str  # project | boq | existing | approved
+    origin: str  # project | boq | existing | approved | location (a floor / level group heading)
     text: str  # section text, item description, component description
     ref: str = ""
     parent: int | None = None  # index of the parent row
@@ -270,6 +272,7 @@ class KRow:
     source_ref: str = ""  # Unique No in the workbook
     line_row: int = 0  # for components: the sheet row of their BOQ item
     section_name: str = ""
+    location: str = ""  # the floor / level group the row is written in ("" = not location-wise)
 
 
 @dataclass
@@ -324,6 +327,10 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
     generic = (parsed.layout or {}).get("format") == "generic"
     extra = _extra_cells(source, parsed.sheet, parsed.header_row, parsed.layout)
     line_rows = {l.row.row: l for l in parsed.lines}
+    # Floor / level / block / zone quantities of a client BOQ, read by the parser over the whole sheet
+    # (boq_parser/locations.py). Items that have them are grouped by location after everything else.
+    plan = parsed.locations if generic else None
+    split_lines: list[int] = []
     for r in lines:
         if r not in line_rows:
             errors.append(f"Row {r} of the run is no longer a BOQ item in the workbook (was the layout changed?)")
@@ -395,19 +402,32 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
 
     def add_line_components(line, item_index: int, data: LineData | None, item: KRow) -> None:
         seen = set()
+        kids: list[KRow] = []
         for c in line.children:
-            rows.append(existing_component(c, item_index, line.row.row, item))
+            kids.append(existing_component(c, item_index, line.row.row, item))
             seen.add(c.item_no)
         for m in (data.approved if data else []):
             if m["item_no"] in seen:
                 errors.append(f"Row {line.row.row}: component {m['item_no']} appears twice under the same BOQ item")
                 continue
             seen.add(m["item_no"])
-            rows.append(KRow("component", "approved", _clean(m["item_brief"]), parent=item_index,
+            kids.append(KRow("component", "approved", _clean(m["item_brief"]), parent=item_index,
                              item_name=_clean(m["item_brief"]), work_type=m["cost_sheet_type"], qty=item.qty,
                              uom=item.uom, cost=m["cost"] if m["cost"] and m["cost"] > 0 else 0,
                              item_no=m["item_no"], class_name=m["class_name"], sb_brief=_clean(m["item_brief"]),
                              sb_description=item.text, line_row=line.row.row))
+        rows.extend(kids)
+        r = line.row.row
+        if plan is None:
+            return
+        if r in plan.quantities and data is not None and "quantity" in data.edited:
+            warnings_.append(f"BOQ row {r}: its quantity was edited in review, so its location-wise quantities "
+                             "were not used; it stays in its section with the edited total. Review it.")
+        elif r in plan.quantities:
+            split_lines.append(r)
+        elif r in plan.unsplit:
+            warnings_.append(f"BOQ row {r}: {plan.unsplit[r]}; it stays in its section with its total quantity, "
+                             "not grouped by location. Review it.")
 
     for x in parsed.rows:
         line = line_rows.get(x.row) if x.sales_item == "Y" else None
@@ -455,13 +475,15 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         rows.append(item)
         add_line_components(line, index_of[x.row], data, item)
 
+    if plan is not None and split_lines:
+        rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines})
     numbering = _number(rows, project_name, generic, parsed, line_rows)
-    for i, r in enumerate(rows):  # the heading each row sits under
-        if r.kind == "section":
+    for i, r in enumerate(rows):  # the heading each row sits under (a location group is not a heading)
+        if r.kind == "section" and r.origin != "location":
             r.section_name = r.text
             continue
         p = r.parent
-        while p is not None and rows[p].kind != "section":
+        while p is not None and (rows[p].kind != "section" or rows[p].origin == "location"):
             p = rows[p].parent
         r.section_name = rows[p].text if p is not None else ""
     uom_changes: dict[tuple[str, str], int] = {}
@@ -479,9 +501,97 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         elif r.uom and not ok:
             unknown_uoms[r.uom] = unknown_uoms.get(r.uom, 0) + 1
     info = {"errors": errors, "warnings": warnings_, "numbering": numbering,
+            "locations": {"names": [n for k, n in enumerate(plan.names)
+                                    if any(plan.quantities[r][k] > 0 for r in split_lines)] if plan else [],
+                          "source": plan.describe() if plan else "",
+                          "items_split": len(split_lines),
+                          "items_not_split": sorted(r for r in (plan.unsplit if plan else {}) if r in lines)},
             "uom_changes": [{"from": a, "to": b, "rows": n} for (a, b), n in sorted(uom_changes.items())],
             "unknown_uoms": [{"uom": u, "rows": n} for u, n in sorted(unknown_uoms.items())]}
     return rows, info
+
+
+def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[float]]) -> list[KRow]:
+    """Regroup the final BOQ by location.
+
+    First everything that has no location-wise quantities, exactly as it was (its headings, items and
+    components, in order). Then one group per location, in the BOQ's own order of locations: every
+    item that has a quantity for that location, wherever it sits in the BOQ, under its own headings,
+    with that location's quantity and all its mapped components carrying the same quantity. An item
+    is repeated only under the locations it has a quantity for; a location no item uses gets no group.
+    A BOQ whose rows all sit under one title keeps that title as the single root."""
+    split = {i for i, r in enumerate(rows) if r.kind == "item" and r.source_row in figures}
+    children: dict[int | None, list[int]] = {}
+    for i, r in enumerate(rows):
+        children.setdefault(r.parent, []).append(i)
+    owner = {i: r.parent for i, r in enumerate(rows) if r.kind == "component"}
+
+    memo: dict[tuple[str, int], bool] = {}
+
+    def holds(i: int, test, key: str = "") -> bool:
+        """Whether row i or anything under it passes test (cached under key when one is given)."""
+        if key and (key, i) in memo:
+            return memo[(key, i)]
+        got = test(i) or any(holds(c, test, key) for c in children.get(i, []))
+        if key:
+            memo[(key, i)] = got
+        return got
+
+    roots = children.get(None, [])
+    title = roots[0] if len(roots) == 1 and rows[roots[0]].kind == "section" else None
+    out: list[KRow] = []
+
+    def copy(i: int, parent: int | None, keep, location: str = "", k: int = -1, qty=None) -> None:
+        r = rows[i]
+        if r.kind == "item" and location:
+            qty = figures[r.source_row][k]
+        new = dataclasses.replace(r, parent=parent, location=location,
+                                  **({"qty": qty} if location and r.kind in ("item", "component") else {}))
+        at = len(out)
+        out.append(new)
+        for c in children.get(i, []):
+            if keep(c):
+                copy(c, at, keep, location, k, qty)
+
+    top = None
+    if title is not None:
+        out.append(dataclasses.replace(rows[title]))
+        top = 0
+    starts = children.get(title, []) if title is not None else roots
+
+    # 1. No location: items (and their components) that are not split, and headings with no item under
+    #    them at all (notes such as "Scope includes unloading..."), each under its own headings. A note
+    #    has no location, so it stays here once, even when every item around it is location-wise.
+    def unsplit(i: int) -> bool:
+        r = rows[i]
+        return (r.kind == "item" and i not in split) or (r.kind == "component" and owner[i] not in split)
+
+    def note(i: int) -> bool:
+        return rows[i].kind == "section" and not holds(i, lambda j: rows[j].kind == "item", "item")
+
+    def keep_rest(i: int) -> bool:
+        return holds(i, unsplit, "unsplit") or holds(i, note, "note")
+    for i in starts:
+        if keep_rest(i):
+            copy(i, top, keep_rest)
+
+    # 2. Each location in turn, with only the items that have a quantity there.
+    for k, name in enumerate(names):
+        members = {i for i in split if figures[rows[i].source_row][k] > 0}
+        if not members:
+            continue
+        at = len(out)
+        out.append(KRow("section", "location", name, parent=top, work_type="Section", sb_brief=name,
+                        sb_description=name, location=name))
+
+        def keep(i: int, members=members, k=k) -> bool:
+            if rows[i].kind == "component":
+                return owner[i] in members
+            return holds(i, lambda j: j in members, f"location{k}")
+        for i in starts:
+            if keep(i):
+                copy(i, at, keep, name, k)
+    return out
 
 
 def _number(rows: list[KRow], project_name: str, generic: bool, parsed: ParsedBoq, line_rows: dict) -> str:
@@ -657,7 +767,10 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     last_col = max(column_index_from_string(c) for c in tpl.headers)
     brief_col = tpl.cols["item_brief"]
     yellow: set[str] = set()
+    orange: set[str] = set()
     highlighted: list[int] = []
+    parents_marked: list[int] = []
+    with_components = {r.parent for r in rows if r.kind == "component" and r.parent is not None}
     rendered = []
     for i, r in enumerate(rows):
         n = tpl.first_row + i
@@ -670,6 +783,11 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
             styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), COMPONENT_FILL)
             yellow.add(styles[brief_col])
             highlighted.append(n)
+        elif i in with_components:  # the description the components belong to: its Item Brief is orange
+            styles = dict(styles)
+            styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), PARENT_FILL)
+            orange.add(styles[brief_col])
+            parents_marked.append(n)
         attrs = re.sub(r'\s(?:hidden|outlineLevel|collapsed)="[^"]*"', "", exemplar.attrs) if exemplar else ""
         rendered.append(RawRow(n, attrs, render_row_body(values, n, styles, sst)))
     _replace_data(sb, tpl.first_row, rendered, template_last)
@@ -678,6 +796,10 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
         from app.services.excel_export.exporter import _runs
         add_override_format(sb, " ".join(f"{brief_col}{a}:{brief_col}{b}" for a, b in _runs(highlighted)),
                             stylesheet.fill_dxf(COMPONENT_FILL))
+    if parents_marked:
+        from app.services.excel_export.exporter import _runs
+        add_override_format(sb, " ".join(f"{brief_col}{a}:{brief_col}{b}" for a, b in _runs(parents_marked)),
+                            stylesheet.fill_dxf(PARENT_FILL))
     pkg.set_text(part, sb.serialize())
     sst.flush()
     stylesheet.flush()
@@ -685,6 +807,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     pkg.force_full_recalc()
     pkg.save(destination)
     return {"sales_bom_part": part, "highlighted_rows": highlighted, "yellow_styles": sorted(yellow),
+            "orange_rows": parents_marked, "orange_styles": sorted(orange),
             "last_column": get_column_letter(last_col), "highlight_column": brief_col}
 
 
@@ -805,6 +928,24 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
             err(f"Sales BOM row {n}: {', '.join(others[:3])} highlighted; only a component's Item Brief may be")
     checks["components_highlighted"] = len(expected_rows)
 
+    # The Item Brief of every description that has components under it is orange, and no other cell is.
+    orange = set(written.get("orange_styles", []))
+    parents = {r.parent for r in rows if r.kind == "component" and r.parent is not None}
+    want_orange = {tpl.first_row + i for i in parents}
+    if set(written.get("orange_rows", [])) != want_orange:
+        err("Not every description with components was marked orange")
+    for n in want_orange:
+        cells = cell_styles(by_number[n]) if n in by_number else {}
+        if cells.get(brief_col) not in orange:
+            err(f"Sales BOM row {n}: the Item Brief of a mapped description is not orange")
+    for i in range(len(rows)):
+        n = tpl.first_row + i
+        cells = cell_styles(by_number[n]) if n in by_number else {}
+        stray = [c for c, st in cells.items() if st in orange and not (n in want_orange and c == brief_col)]
+        if stray:
+            err(f"Sales BOM row {n}: {', '.join(stray[:3])} is orange; only a mapped description's Item Brief may be")
+    checks["descriptions_marked_orange"] = len(want_orange)
+
     # Structure: unique tree numbers, one root, every parent above its children.
     refs = [r.ref for r in rows]
     if len(set(refs)) != len(refs):
@@ -829,51 +970,88 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
 
     # Content: every heading, BOQ item and component of the completed BOQ is there, under its item.
     generic = (parsed.layout or {}).get("format") == "generic"
-    by_source = {r.source_row: r for r in rows if r.origin == "boq"}
+    by_source: dict[int, list[int]] = {}  # sheet row -> its rows (an item is repeated once per location)
+    for i, r in enumerate(rows):
+        if r.origin == "boq":
+            by_source.setdefault(r.source_row, []).append(i)
     existing_rows = {r.source_row for r in rows if r.origin == "existing"}
     for x in parsed.rows:
         if not generic and (x.class_name in CHILD_CLASSES or x.item_no):
             if x.row not in existing_rows:
                 err(f"BOQ row {x.row}: component {x.item_no} is missing")
             continue
-        k = by_source.get(x.row)
-        if k is None:
+        copies = by_source.get(x.row)
+        if not copies:
             err(f"BOQ row {x.row} ({(x.description or x.item_brief)[:60]!r}) is missing")
-        elif k.kind == "section" and k.text != _clean(x.description or x.item_brief):
+        elif rows[copies[0]].kind == "section" and any(rows[i].text != _clean(x.description or x.item_brief)
+                                                       for i in copies):
             err(f"BOQ row {x.row}: heading text changed")
+
+    def group_of(i: int) -> str:
+        """The location group a row is written in ('' outside them)."""
+        p = rows[i].parent
+        while p is not None and rows[p].origin != "location":
+            p = rows[p].parent
+        return rows[p].text if p is not None else ""
+
+    plan = parsed.locations if generic else None
+    kids_of: dict[int, list[KRow]] = {}
+    comps_of_line: dict[int, list[KRow]] = {}
+    for r in rows:
+        if r.kind == "component":
+            kids_of.setdefault(r.parent, []).append(r)
+            comps_of_line.setdefault(r.line_row, []).append(r)
     for line in parsed.lines:
-        k = by_source.get(line.row.row)
-        if k is None:
+        copies = by_source.get(line.row.row) or []
+        if not copies:
             continue
         d = lines.get(line.row.row)
         base = line.row.description or line.row.item_brief
         expected = (d.description if d and "description" in d.edited
                     else "\n".join([base, *line.row.specs]) if line.row.specs else base)
-        if k.text != _clean(expected):
+        if any(rows[i].text != _clean(expected) for i in copies):
             err(f"BOQ row {line.row.row}: description changed")
-        kids = [r for r in rows if r.kind == "component" and r.line_row == line.row.row]
+        # Where the item is written: once as it is, or once per location it has a quantity for, with
+        # that quantity, the figures adding up to its total and never moved to another location.
+        located = [rows[i].location for i in copies]
+        if any(located):
+            figs = (plan.quantities.get(line.row.row) if plan else None) or []
+            want = [(n, f) for n, f in zip(plan.names if plan else [], figs) if f > 0]
+            got = [(rows[i].location, rows[i].qty) for i in copies]
+            if len(got) != len(want) or any(a != c or not _same(b, e) for (a, b), (c, e) in zip(got, want)):
+                err(f"BOQ row {line.row.row}: location quantities {got} are not the BOQ's {want}")
+            if not _same(sum(rows[i].qty or 0 for i in copies), line.row.billable_qty):
+                err(f"BOQ row {line.row.row}: location quantities do not add up to the item's quantity")
+            if any(group_of(i) != rows[i].location for i in copies):
+                err(f"BOQ row {line.row.row}: an item is not in its location's group")
+        elif len(copies) != 1:
+            err(f"BOQ row {line.row.row} is written {len(copies)} times")
         want_existing = [c.item_no for c in line.children]
-        want_approved = [m["item_no"] for m in (d.approved if d else [])]
-        got_existing = [r.item_no for r in kids if r.origin == "existing"]
-        for c, r in zip(line.children, [r for r in kids if r.origin == "existing"]):
-            if not generic and c.qty_state in ("valid", "zero") and not _same(r.qty, _num(c.billable_qty)):
-                err(f"BOQ row {c.row}: quantity of component {c.item_no} changed")
-        got_approved = [r.item_no for r in kids if r.origin == "approved"]
-        if got_existing != want_existing:
-            err(f"BOQ row {line.row.row}: components already in the BOQ are not all kept")
-        if sorted(got_approved) != sorted(set(want_approved)):
-            err(f"BOQ row {line.row.row}: approved components are not all written")
-        for r in kids:
-            if rows[r.parent].source_row != line.row.row:
+        want_approved = sorted(set(m["item_no"] for m in (d.approved if d else [])))
+        for at in copies:
+            k = rows[at]
+            kids = kids_of.get(at, [])
+            got_existing = [r for r in kids if r.origin == "existing"]
+            if [r.item_no for r in got_existing] != want_existing:
+                err(f"BOQ row {line.row.row}: components already in the BOQ are not all kept")
+            for c, r in zip(line.children, got_existing):
+                if not generic and c.qty_state in ("valid", "zero") and not _same(r.qty, _num(c.billable_qty)):
+                    err(f"BOQ row {c.row}: quantity of component {c.item_no} changed")
+            if sorted(r.item_no for r in kids if r.origin == "approved") != want_approved:
+                err(f"BOQ row {line.row.row}: approved components are not all written")
+            for r in kids:
+                if r.sb_description != k.sb_description:
+                    err(f"BOQ row {line.row.row}: component {r.item_no} does not carry its BOQ item's description")
+                if (r.origin == "approved" or (generic and k.location)) and not _same(r.qty, k.qty):
+                    err(f"Component {r.item_no}: quantity differs from its BOQ item"
+                        + (f" under {k.location}" if k.location else ""))
+                if r.origin == "approved":
+                    m = next(m for m in d.approved if m["item_no"] == r.item_no)
+                    if r.work_type != m["cost_sheet_type"]:
+                        err(f"Component {r.item_no}: Cost Sheet Type changed")
+        for r in comps_of_line.get(line.row.row, []):
+            if r.parent not in copies:
                 err(f"Component {r.item_no} is not under BOQ row {line.row.row}")
-            if r.sb_description != k.sb_description:
-                err(f"BOQ row {line.row.row}: component {r.item_no} does not carry its BOQ item's description")
-            if r.origin == "approved":
-                m = next(m for m in d.approved if m["item_no"] == r.item_no)
-                if r.work_type != m["cost_sheet_type"]:
-                    err(f"Component {r.item_no}: Cost Sheet Type changed")
-                if not _same(r.qty, k.qty):
-                    err(f"Component {r.item_no}: quantity differs from its BOQ item")
 
     # Kytes' own validation rules (validateData), so the import does not fail on them.
     for r in rows:
@@ -920,7 +1098,9 @@ def summarise(tpl: Template, rows: list[KRow], output: str | Path, info: dict, r
     warn = info["warnings"] + result["warnings"]
     status = "failed" if not result["ok"] else ("passed_with_warnings" if warn else "passed")
     return {
-        "sections": sum(1 for r in rows if r.kind == "section"),
+        "sections": sum(1 for r in rows if r.kind == "section" and r.origin != "location"),
+        "location_groups": sum(1 for r in rows if r.origin == "location"),
+        "locations": info.get("locations", {}).get("names", []),
         "parent_items": sum(1 for r in rows if r.kind == "item"),
         "components": len(components),
         "components_existing": sum(1 for r in components if r.origin == "existing"),

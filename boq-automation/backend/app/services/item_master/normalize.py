@@ -17,10 +17,19 @@ PHRASES: list[tuple[str, str]] = [
     (r"\bDGT\b|\bDOUBLE GAS TIGHT\b", "GAS TIGHT"),
     (r"\bALPHA\b", "ALFA"),
     (r"\bCABLING\b", "CABLE"),
-    (r"\bR[- ]?410[- ]?A?\b", "R410A"),
+    # Refrigerant numbers: "R-410 for" must not swallow the space ("R410AFOR").
+    (r"\bR[- ]?410(?:[- ]?A)?\b", "R410A"),
     (r"\bR[- ]?32\b", "R32"),
     (r"\bR[- ]?22\b", "R22"),
-    (r"\bR[- ]?407[- ]?C\b", "R407C"),
+    (r"\bR[- ]?407(?:[- ]?C)?\b", "R407C"),
+    # Common typos and spaced abbreviations in BOQs: "M S Stand", "G I Duct", "Shfiting", "Vacumizing".
+    (r"\bSH[FI]{1,2}T[IN]{1,2}G\b|\bSHIFTNG\b", "SHIFTING"),
+    (r"\bVACC?UU?MI?[SZ]?ING\b|\bVACC?UMI[SZ]\w*\b", "VACUUMING"),  # not "VACUUM PUMP"
+    (r"\bCOMMISI?ON\w*\b|\bCOMISSION\w*\b", "COMMISSIONING"),
+    (r"\bM\.?\s?S\.?(?=\s+(?:STAND|PIPE|ANGLE|PLATE|CHANNEL|SHEET|FRAME|SUPPORT|STRUCTURE|FABRICATION|CLAMP|BRACKET|GRATING|CABLE|DUCT|TANK|OUTDOOR|BASE|ROD)\b)", "MS"),
+    (r"\bG\.?\s?I\.?(?=\s+(?:PIPE|DUCT|SHEET|RING|ANGLE|CHANNEL|SUPPORT|CLAMP|TRAY|CONDUIT|FITTING|ELBOW|BEND)\b)", "GI"),
+    (r"\bS\.?\s?S\.?(?=\s+(?:PIPE|SHEET|TANK|DUCT|ANGLE|PLATE|CHANNEL|FITTING|ELBOW|BEND|REDUCER)\b)", "SS"),
+    (r"\bP\.?\s?V\.?\s?C\.?(?=\s+(?:PIPE|DRAIN|CONDUIT|FITTING|ELBOW|BEND|SHEET)\b)", "PVC"),
     (r"\bINSTALL?ATON\b|\bINSTALATION\b|\bINSTALLTION\b", "INSTALLATION"),
     (r"\bINSTALLING\b|\bINSTALLED\b", "INSTALLATION"),
     (r"\bFIXING\b|\bERECTION\b|\bMOUNTING\b", "INSTALLATION"),
@@ -65,7 +74,7 @@ PHRASES: list[tuple[str, str]] = [
 STOP = {
     "A", "AN", "AND", "THE", "OF", "FOR", "WITH", "IN", "ON", "TO", "AS", "AT", "BY", "ETC", "ALL", "OR",
     "SUPPLY", "SUPPLYING", "INSTALLATION", "TESTING", "COMMISSIONING", "PROVIDING", "FURNISHING",
-    "MAKE", "TYPE", "INCLUDED", "INCLUDING", "COMPLETE", "ITEM", "ITEMS", "LOT", "SET", "NOS", "MM", "INCH",
+    "MAKE", "TYPE", "ADDITIONAL", "EXTRA", "VACUUMING", "INCLUDED", "INCLUDING", "COMPLETE", "ITEM", "ITEMS", "LOT", "SET", "NOS", "MM", "INCH",
     "DIA", "SIZE", "TR", "HP", "CFM", "KW", "WORK", "WORKS", "PROPERLY", "ADEQUATE", "BETWEEN", "NON",
     "FOLLOWING", "CAPACITIES", "CAPACITY", "SPECIFICATION", "SPECIFICATIONS", "PER", "NO", "NOS.",
     # Specification labels and scope wording: they say how, not what.
@@ -424,7 +433,10 @@ def extract_attrs(text: str) -> Attrs:
     a.sizes.update(float(x) for x in PHI_RE.findall(t))
     a.sizes.update(_inch(x) for x in INCH_RE.findall(masked))
     a.sizes.update(_inch(x) for x in INCH_QUOTE_RE.findall(masked))
-    if re.search(r"\bINSULATION\b", t) and a.sizes:
+    # "INSULATED FLEXIBLE DUCT 100 MM": insulated is describing the duct, so 100 mm is the duct's size.
+    insulated_duct = bool(re.search(r"\bINSULATED\b", (text or "").upper()) and re.search(r"\bDUCT", t)
+                          and not re.search(r"\bINSULATION\b", re.sub(r"\bINSULATED\b", " ", (text or "").upper())))
+    if re.search(r"\bINSULATION\b", t) and a.sizes and not insulated_duct:
         # An insulation item's own figure is its thickness ("INSULATION 13 MM", "THERMAL INSULATION
         # 9 MM - 350 MM DIA"); only a figure labelled as the pipe's diameter stays a size.
         dia = {float(x or y) for x, y in DIA_RE.findall(masked_nosq)}

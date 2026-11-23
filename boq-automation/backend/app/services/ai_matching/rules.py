@@ -106,9 +106,12 @@ DEFAULT_RULES: tuple[MappingRule, ...] = (
         # "Supply, loading, unloading ... of MS pipes" is a supply line; handling is incidental to it.
         unless=r"\bSUPPLY\b|\bINSTALLATION\b|\bDISMANTLING\b|\bAIR HANDLING\b|\bAHU\b(?!.*\bSHIFTING\b)",
         activities=("installation",),
-        queries=("LIFTING SHIFTING", "LIFTING AND SHIFTING {object}", "SHIFTING"),
+        queries=("LIFTING SHIFTING", "LIFTING AND SHIFTING {object}", "SHIFTING", "LOADING UNLOADING",
+                 "LOADING UNLOADING CHARGES"),
         words=("LIFTING", "SHIFTING", "LOADING", "UNLOADING", "HANDLING", "HOISTING"),
-        require=r"\bLIFTING\b|\bSHIFTING\b|\bHOISTING\b|\bHANDLING CHARGE",
+        # Loading / unloading and lifting / shifting are one family of work; the line's own words choose
+        # between them, so a loading line can reach LOADING & UNLOADING records.
+        require=r"\bLIFTING\b|\bSHIFTING\b|\bHOISTING\b|\bHANDLING CHARGE|\b(?:UN)?LOADING\b(?!\s+(?:POINT|ASSEMBLY|BAY|DOCK|ARM|PLATFORM|RAMP|PUMP|VALVE))",
         work=True, work_type="Lowside Installation",
     ),
     MappingRule(

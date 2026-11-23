@@ -12,7 +12,7 @@ from app.api.users import router as users_router
 from app.core.config import get_settings
 from app.database.session import SessionLocal, ensure_schema
 from app.services import jobs, projects
-from app.services.item_master import store as item_master_store
+from app.services.item_master import bundle, store as item_master_store
 from app.services.knowledge import service as knowledge
 
 logging.basicConfig(level=logging.INFO)
@@ -33,6 +33,11 @@ with SessionLocal() as db:
 # One Item Master serves every BOQ: older databases get content hashes and a current one marked.
 with SessionLocal() as db:
     item_master_store.backfill(db)
+# The Components and Installation Item Master files kept on the server are combined into the one Item
+# Master every BOQ uses. Nothing to upload: a changed or newly placed file is picked up here.
+with SessionLocal() as db:
+    if bundle.digest() and not bundle.current_is_combined(db):
+        bundle.sync_in_background()
 # Historical BOQs queued or mid-way when the server stopped are picked up again.
 knowledge.resume_pending()
 

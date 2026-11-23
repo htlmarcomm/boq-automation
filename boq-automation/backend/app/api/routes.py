@@ -20,7 +20,7 @@ from app.models.tables import (
 )
 from app.schemas import api as s
 from app.services import jobs, kytes_service, metrics, projects
-from app.services.item_master import exclusions, store as item_master_store
+from app.services.item_master import bundle, exclusions, store as item_master_store
 from app.services.excel_export import kytes
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
 from app.services.boq_parser.parser import parse_boq, parse_generic
@@ -224,6 +224,16 @@ async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...
     """Replace the Item Master every BOQ uses. The same file again is recognised by its content and
     not stored a second time; it simply becomes the current one again."""
     content, name = await _read_excel(file, (".xlsx",))
+    # The Item Master is two files used together, Components (CO-) and Installation (IN-). Each is kept
+    # permanently; a file replaces only its own half and the combination becomes the current Item Master.
+    kind = _item_master_kind(content, name)
+    if kind:
+        bundle.save_source(kind, content, name)
+        if kind == "installation" or bundle.source_path("installation").exists():
+            row, new = bundle.prepare()
+            if new:
+                tasks.add_task(jobs.ingest_item_master, row.id)
+            return {**s.ItemMasterUploadOut.model_validate(row).model_dump(), "duplicate": not new}
     digest = item_master_store.sha256_bytes(content)
     same = item_master_store.find_same(db, digest)
     if same is not None:
@@ -238,6 +248,24 @@ async def upload_item_master(tasks: BackgroundTasks, file: UploadFile = File(...
     db.commit()
     tasks.add_task(jobs.ingest_item_master, row.id)
     return row
+
+
+def _item_master_kind(content: bytes, name: str) -> str | None:
+    """"components" / "installation" by the Item Nos in the file, or None for any other layout."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        probe = Path(d) / "probe.xlsx"
+        probe.write_bytes(content)
+        try:
+            return bundle.detect_kind(probe)
+        except Exception:
+            return None
+
+
+@router.get("/item-master/sources", dependencies=[Depends(require("item_master:view"))])
+def item_master_sources():
+    """The two Item Master files kept on the server (Components, Installation)."""
+    return list(bundle.sources().values())
 
 
 @router.get("/uploads/item-master", response_model=list[s.ItemMasterUploadOut],

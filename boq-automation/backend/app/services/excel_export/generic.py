@@ -39,6 +39,12 @@ COL_RE = re.compile(r"<col\b([^>]*?)/>")
 ROW_ATTRS_DROPPED = re.compile(r'\s+(?:spans|ht|customHeight|hidden|outlineLevel|collapsed|thickBot|thickTop)="[^"]*"')
 
 
+def _column_qty(row):
+    """What the item row holds in the quantity column: its quantity, or, when that is the sum of its
+    location columns, the quantity column's own figure (so the column keeps meaning one location)."""
+    return row.column_qty if row.qty_from_locations else row.billable_qty
+
+
 def _cell(col: str, row: int, value, style: str) -> str:
     """Text as an inline string (works whether or not the workbook has a shared-strings part);
     a number as a real numeric cell, so it sums and formats like the parent's quantity."""
@@ -165,7 +171,7 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
             values = {desc_col: plan.item_brief, letters["mapped_item_no"]: plan.item_no,
                       letters["cost_sheet_type"]: plan.cost_sheet_type}
             if qty_col:  # the parent's quantity, exactly as read from its cell
-                values[qty_col] = line.row.billable_qty
+                values[qty_col] = _column_qty(line.row)
             if unit_col and line.row.uom:  # and its unit, as written
                 values[unit_col] = line.row.uom
 
@@ -213,7 +219,7 @@ def export_generic(source: str | Path, sheet: str, plans: list, destination: str
         expected.append({"row": mapping[after] + cursor[after], "parent_row": mapping.get(plan.parent_row),
                          "item_no": plan.item_no, "item_brief": plan.item_brief,
                          "cost_sheet_type": plan.cost_sheet_type, "class_name": plan.class_name,
-                         "quantity": lines[plan.parent_row].row.billable_qty if qty_col else None,
+                         "quantity": _column_qty(lines[plan.parent_row].row) if qty_col else None,
                          "unit": lines[plan.parent_row].row.uom if unit_col else None,
                          # The item row keeps its cells as written; their Unit and Qty are the other
                          # way round when the parser corrected an interchange.

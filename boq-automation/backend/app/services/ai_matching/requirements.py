@@ -112,6 +112,37 @@ def strip_activity(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" -,:.")
 
 
+# Words that say a line is "work" without naming what it is done to ("charges", "works", "labour").
+GENERIC_WORK_WORDS = {"CHARGE", "COST", "WORK", "LABOUR", "LABOR", "JOB", "SERVICE", "RATE", "PROVISION",
+                      "ARRANGEMENT", "ITEM", "ACTIVITY"}
+_SPLIT_RE = re.compile(r"\b(?:FOR|OF|TO|FROM|AT|ON)\b")
+
+
+def split_work_target(text: str) -> tuple[str, str] | None:
+    """(work, target) for "MS stand for VRV 18 HP ODU", "Leak testing of 18 HP VRV system",
+    "Dismantling charges of existing hi-wall unit": the work or item the line prices, and the equipment it
+    serves. Matching looks for the work; the target stays a qualifier (capacity, unit type, refrigerant).
+    None when nothing precedes the split word but activity wording ("Supply and installation of cable
+    tray"), or when what precedes it only says "charges / works" ("Installation charges of new ODU": the
+    equipment is the item)."""
+    for m in _SPLIT_RE.finditer(text):
+        left = strip_activity(text[:m.start()])
+        words = [t for t in tokens(left) if t not in GENERIC_WORK_WORDS and not t[0].isdigit()]
+        if words:
+            return left, text[m.end():].strip()
+    return None
+
+
+def lead_sentence(text: str) -> str:
+    """The first sentence of a long specification paragraph ("Insulated flexible ducts of 100 mm dia. The
+    flexible duct shall have an inner core made of ..."): it names the item; the rest says how it is made.
+    The whole text still feeds sizes, materials and models. Kept whole when the first sentence is too thin."""
+    parts = re.split(r"\.\s+(?=[A-Z])", text, maxsplit=1)
+    if len(parts) == 2 and len([t for t in tokens(parts[0]) if len(t) >= 3 and not t[0].isdigit()]) >= 2:
+        return parts[0]
+    return text
+
+
 def _is_spec_clause(clause: str) -> bool:
     """True when a "with ..." clause only adds figures or the unit type of the main item."""
     a = extract_attrs(clause)
@@ -139,6 +170,14 @@ def _names_no_component(own_head: str, attrs: Attrs) -> bool:
              and t not in NOISE_WORDS and t not in attrs.models]
     if set(words) & EQUIPMENT_NOUNS or attrs.forms or attrs.sides:
         return False
+    # "MS stand for 18 HP VRV ODU", "Gas charging R-410 for 18 HP system": the words before "for"
+    # name the component; the capacity belongs to the equipment it serves, not to a heading above.
+    before_for = re.split(r"\bFOR\b", strip_activity(own_head), maxsplit=1)
+    if len(before_for) == 2:
+        named = [t for t in tokens(before_for[0]) if not t[0].isdigit() and t not in NOISE_WORDS
+                 and t not in attrs.models and t not in {"HP", "TR", "TON", "TONS", "CFM", "KW", "LPS", "CMH", "NOS", "MM"}]
+        if named:
+            return False
     # Few words, or a line that opens with its figures ("22 TR, 4717 lps ... - Admin, Auditorium"):
     # what follows the figures says where the item goes, not what it is.
     return len(words) <= 3 or bool(LEADING_SPEC_RE.match(own_head.strip()))
@@ -203,7 +242,17 @@ def _activities(own: str, context: list[str], cost_sheet_type: str) -> list[str]
     stated = REGISTRY.get(cost_sheet_type)
     if stated is not None:
         return [stated.activity]
-    return stated_activities(own, context) or ["supply"]
+    own_stated = stated_activities(own, [])
+    if own_stated:
+        return own_stated
+    inherited = stated_activities("", context)
+    # A line that names a material or item but no activity under an "Installation works" heading
+    # ("Copper pipe with 19mm insulation", "MS stand", "Communication cable") is priced as supplied
+    # and installed: the Item Master holds the item itself as a supply record, and has few
+    # installation records for it. Both are searched; the engineer sees whichever fits.
+    if inherited == ["installation"]:
+        return ["supply", "installation"]
+    return inherited or ["supply"]
 
 
 def head_noun_tokens(subject: str) -> list[str]:
@@ -232,6 +281,17 @@ def build_requirement(line: SalesLine) -> Requirement:
     cleaned_own = INCLUDED_RE.sub(" ", own)
     own_head, own_extras = _fold_specs(*split_clauses_typed(cleaned_own))
     attrs_own = extract_attrs(own_head)
+    # "150 CFM with 10 mm static pressure inline circular fan": the figures are the first clause and the
+    # item is named in the clause after "with". The line's own noun beats the heading above it.
+    if _is_spec_only(strip_activity(own_head)):
+        for kind, extra in own_extras:
+            nouns = [t for t in head_noun_tokens(strip_activity(extra)) if not t[0].isdigit() and t not in NOISE_WORDS]
+            if nouns and not PROCESS_RE.search(extra):
+                own_head = f"{strip_activity(own_head)} {extra}".strip()
+                own_extras = [x for x in own_extras if x[1] != extra]
+                attrs_own = extract_attrs(own_head)
+                break
+    lead = lead_sentence(own_head)
 
     # The nearest section supplies the subject when the line is only a specification ("40mm",
     # "18 HP (Top Discharge)") or a model under an equipment heading ("2.01 TR FXKQ63ARV16").
@@ -246,8 +306,15 @@ def build_requirement(line: SalesLine) -> Requirement:
         # below it, not a further component on each capacity line: optional candidates only.
         extras = [("included", e) for _, e in parent_extras] + own_extras
     else:
-        head = strip_activity(own_head)
+        head = strip_activity(lead)
         extras = own_extras
+        split = split_work_target(lead)
+        if split:
+            head = split[0]
+        else:  # "Installation charges of new 18 HP ODU": "charges" and "new" say nothing about the item
+            words = [w for w in head.split() if w not in GENERIC_WORK_WORDS | {"CHARGES", "WORKS", "NEW"}]
+            if words and len(words) < len(head.split()):
+                head = " ".join(words)
     if BULK_UOM_RE.match(re.sub(r"[.\s]", "", (line.row.uom or "").upper())):
         # Piping, ducting, insulation by length or area: "pipe with insulation" is two items
         # (verified BOQs list pipe, fittings and insulation separately); a unit's accessories are not.

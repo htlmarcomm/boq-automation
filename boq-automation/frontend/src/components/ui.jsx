@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, ChevronDown, Info, Lightbulb, Loader2, MoreHorizontal, UploadCloud, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, Lightbulb, Loader2, MoreHorizontal, UploadCloud, X } from "lucide-react";
 
 /* ---------- layout ---------- */
 
@@ -18,13 +18,13 @@ export function PageHeader({ title, subtitle, action, eyebrow }) {
 
 /** Several figures in one quiet strip, instead of a row of separate cards. */
 export function MetricStrip({ items }) {
-  const tone = { good: "text-emerald-700", warn: "text-amber-700", bad: "text-rose-700" };
+  const tone = { good: "text-[#0B7A4B]", warn: "text-[#B54708]", bad: "text-danger" };
   return (
-    <div className="card grid grid-cols-2 divide-slate-100 sm:flex sm:divide-x">
+    <div className="card grid grid-cols-2 divide-line sm:flex sm:divide-x">
       {items.map((m) => (
-        <div key={m.label} className="flex-1 px-5 py-4">
-          <div className="flex items-center gap-1 text-[13px] text-slate-500">{m.label}{m.hint && <InfoTip text={m.hint} />}</div>
-          <div className={`mt-1 text-2xl font-semibold tabular-nums ${m.tone ? tone[m.tone] : "text-slate-900"}`}>{m.value}</div>
+        <div key={m.label} className="flex-1 px-6 py-5">
+          <div className="flex items-center gap-1 text-[13px] text-mute">{m.label}{m.hint && <InfoTip text={m.hint} />}</div>
+          <div className={`mt-1 text-2xl font-semibold tabular-nums ${m.tone ? tone[m.tone] : "text-ink"}`}>{m.value}</div>
         </div>
       ))}
     </div>
@@ -34,7 +34,7 @@ export function MetricStrip({ items }) {
 export function Empty({ icon, title, text, action }) {
   return (
     <div className="card flex flex-col items-center px-6 py-14 text-center">
-      {icon && <div className="mb-3 rounded-full bg-brand-50 p-3 text-brand-600">{icon}</div>}
+      {icon && <div className="chip-icon mb-3 !h-12 !w-12 text-ink">{icon}</div>}
       <div className="text-[15px] font-semibold text-slate-900">{title}</div>
       {text && <p className="mt-1 max-w-md text-sm text-slate-500">{text}</p>}
       {action && <div className="mt-5">{action}</div>}
@@ -49,7 +49,7 @@ export function Spinner({ text = "Loading" }) {
 export function ErrorNote({ text }) {
   if (!text) return null;
   return (
-    <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+    <div className="mb-5 flex items-start gap-2.5 rounded-2xl bg-[#FDECEA] px-4 py-3 text-sm text-danger">
       <AlertCircle size={16} className="mt-0.5 shrink-0" /> <span>{text}</span>
     </div>
   );
@@ -59,38 +59,39 @@ export function ErrorNote({ text }) {
 
 const STATUS = {
   // label, dot colour
-  matched: ["Matched", "bg-brand-500"], approved: ["Approved", "bg-emerald-500"], verified: ["Verified", "bg-emerald-500"],
-  completed: ["Completed", "bg-emerald-500"], ready: ["Ready", "bg-emerald-500"],
-  review: ["Review required", "bg-amber-500"], auto_approved: ["Added automatically", "bg-teal-500"], partial: ["Partly matched", "bg-amber-400"], pending: ["Pending", "bg-slate-400"], queued: ["Queued", "bg-slate-400"],
+  matched: ["Matched", "bg-ink"], approved: ["Approved", "bg-ok"], verified: ["Verified", "bg-ok"],
+  completed: ["Completed", "bg-ok"], ready: ["Ready", "bg-ok"],
+  review: ["Review required", "bg-warn"], auto_approved: ["Added automatically", "bg-ok"], partial: ["Partly matched", "bg-warn"], pending: ["Pending", "bg-slate-400"], queued: ["Queued", "bg-slate-400"],
   running: ["Running", "bg-brand-500"], processing: ["Processing", "bg-brand-500"],
-  unmatched: ["Unmatched", "bg-rose-500"], rejected: ["Rejected", "bg-rose-500"], failed: ["Failed", "bg-rose-500"],
+  unmatched: ["Unmatched", "bg-danger"], rejected: ["Rejected", "bg-danger"], failed: ["Failed", "bg-danger"],
   skipped: ["Out of scope", "bg-slate-300"], preserved: ["Already mapped", "bg-slate-300"],
   incomplete: ["Skipped – Unit/Qty missing", "bg-slate-400"],
-  scope_review: ["Review – outside this run's scope", "bg-amber-500"],
-  indexed: ["Indexed", "bg-emerald-500"], duplicate: ["Duplicate", "bg-slate-400"],
-  ingested: ["Ingested", "bg-emerald-500"], partial: ["Partially ingested", "bg-amber-500"],
-  no_mappings: ["No mappings in scope", "bg-slate-300"], changed: ["Changed – reprocess", "bg-amber-500"],
+  scope_review: ["Review – outside this run's scope", "bg-warn"],
+  indexed: ["Indexed", "bg-ok"], duplicate: ["Duplicate", "bg-slate-400"],
+  ingested: ["Ingested", "bg-ok"], partial: ["Partially ingested", "bg-warn"],
+  no_mappings: ["No mappings in scope", "bg-slate-300"], changed: ["Changed – reprocess", "bg-warn"],
   unsupported: ["Unsupported", "bg-slate-300"], ignored: ["Ignored", "bg-slate-300"], scanning: ["Scanning", "bg-brand-500"],
   // projects and runs
   draft: ["Draft", "bg-slate-300"], uploaded: ["Uploaded", "bg-slate-400"], in_progress: ["In progress", "bg-brand-500"],
-  paused: ["Paused", "bg-amber-500"], zero: ["Skipped – quantity or unit is 0", "bg-slate-300"], pausing: ["Pausing…", "bg-amber-500"], under_review: ["Under review", "bg-brand-500"],
+  paused: ["Paused", "bg-warn"], zero: ["Skipped – quantity or unit is 0", "bg-slate-300"], pausing: ["Pausing…", "bg-warn"], under_review: ["Under review", "bg-brand-500"],
 };
 
 export function Status({ status }) {
   const [label, dot] = STATUS[status] ?? [status, "bg-slate-400"];
   const pulse = status === "running" || status === "processing" || status === "pausing";
+  const bad = dot === "bg-danger"; // errors carry an icon so they never read as the brand red
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium text-slate-700">
-      <span className={`h-1.5 w-1.5 rounded-full ${dot} ${pulse ? "animate-pulse" : ""}`} />{label}
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium ${bad ? "text-danger" : "text-slate-700"}`}>
+      {bad ? <AlertTriangle size={13} aria-hidden /> : <span className={`h-2 w-2 rounded-full ${dot} ${pulse ? "animate-pulse" : ""}`} />}{label}
     </span>
   );
 }
 
-export function Progress({ value, tone = "brand" }) {
+export function Progress({ value }) {
+  const v = Math.max(0, Math.min(100, value));
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-      <div className={`h-full rounded-full transition-all duration-500 ${tone === "good" ? "bg-emerald-500" : "bg-brand-500"}`}
-        style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <div className="stripe-grey h-2 w-full overflow-hidden rounded-full">
+      <div className="h-full rounded-full bg-brand-500 transition-all duration-500" style={{ width: `${v}%` }} />
     </div>
   );
 }
@@ -114,10 +115,10 @@ export function Guide({ id, children }) {
   const [open, setOpen] = useState(() => { try { return localStorage.getItem(key) !== "hidden"; } catch { return true; } });
   if (!open) return null;
   return (
-    <div className="mb-6 flex items-start gap-3 rounded-xl border border-brand-100 bg-brand-50/60 px-4 py-3 text-sm text-brand-900 animate-fade-in">
-      <Lightbulb size={16} className="mt-0.5 shrink-0 text-brand-600" />
+    <div className="mb-6 flex items-start gap-3 rounded-2xl bg-white px-4 py-3 text-sm text-slate-700 shadow-card animate-fade-in">
+      <Lightbulb size={16} className="mt-0.5 shrink-0 text-ink" />
       <div className="flex-1">{children}</div>
-      <button className="text-brand-700/60 hover:text-brand-900" aria-label="Dismiss tip"
+      <button className="text-slate-400 hover:text-ink" aria-label="Dismiss tip"
         onClick={() => { setOpen(false); try { localStorage.setItem(key, "hidden"); } catch { /* convenience only */ } }}>
         <X size={15} />
       </button>
@@ -140,14 +141,14 @@ export function Modal({ title, subtitle, onClose, children, footer, size = "md" 
   const width = { sm: "max-w-md", md: "max-w-xl", lg: "max-w-3xl" }[size];
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-slate-900/30 p-4 pt-[10vh] backdrop-blur-[2px] animate-fade-in" onMouseDown={onClose}>
-      <div className={`w-full ${width} rounded-2xl bg-white shadow-pop animate-rise-in`} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
+      <div className={`w-full ${width} rounded-[26px] bg-white shadow-pop animate-rise-in`} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
         <div className="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
           <div className="min-w-0"><h2 className="text-base font-semibold">{title}</h2>
             {subtitle && <div className="mt-0.5 text-sm text-slate-500">{subtitle}</div>}</div>
           <button onClick={onClose} aria-label="Close" className="btn-icon"><X size={18} /></button>
         </div>
         <div className="px-6 pb-6 pt-2">{children}</div>
-        {footer && <div className="flex justify-end gap-2 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-6 py-3.5">{footer}</div>}
+        {footer && <div className="flex justify-end gap-2 rounded-b-[26px] bg-shell/70 px-6 py-3.5">{footer}</div>}
       </div>
     </div>
   );
@@ -185,10 +186,10 @@ export function Menu({ items, label = "More actions" }) {
     <div className="relative" ref={ref}>
       <button className="btn-icon" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={17} /></button>
       {open && (
-        <div className="absolute right-0 z-30 mt-1 min-w-[200px] rounded-xl border border-slate-200 bg-white p-1 shadow-pop animate-rise-in" role="menu">
+        <div className="absolute right-0 z-30 mt-1 min-w-[200px] rounded-2xl bg-white p-1.5 shadow-pop animate-rise-in" role="menu">
           {items.filter((i) => !i.hidden).map((i) => (
             <button key={i.label} role="menuitem" onClick={() => { setOpen(false); i.onClick(); }}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${i.danger ? "text-rose-700 hover:bg-rose-50" : "text-slate-700 hover:bg-slate-50"}`}>
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm ${i.danger ? "text-danger hover:bg-[#FDECEA]" : "text-slate-700 hover:bg-shell"}`}>
               {i.icon}{i.label}
             </button>
           ))}
@@ -214,10 +215,10 @@ export function Disclosure({ title, children, defaultOpen = false }) {
 
 export function Segmented({ value, onChange, options }) {
   return (
-    <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1" role="tablist">
+    <div className="inline-flex flex-wrap rounded-full bg-shell p-1" role="tablist">
       {options.map((o) => (
         <button key={o.value} role="tab" aria-selected={value === o.value} onClick={() => onChange(o.value)}
-          className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition ${value === o.value ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
+          className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium transition ${value === o.value ? "bg-ink text-white" : "text-slate-500 hover:text-ink"}`}>
           {o.label}{o.count !== undefined && <span className="ml-1.5 tabular-nums text-slate-400">{o.count}</span>}
         </button>
       ))}
@@ -236,9 +237,9 @@ export function FileDrop({ accept, label, hint, onFile, onFiles, busy, progress,
     <button type="button" disabled={busy} onClick={() => input.current?.click()}
       onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files); }}
-      className={`flex w-full flex-col items-center gap-2 rounded-xl border-2 border-dashed text-sm transition
-        ${compact ? "p-5" : "p-9"} ${over ? "border-brand-400 bg-brand-50" : "border-slate-200 bg-slate-50/50 hover:border-brand-300 hover:bg-brand-50/30"}`}>
-      <div className="rounded-full bg-white p-2.5 text-brand-600 shadow-sm">
+      className={`flex w-full flex-col items-center gap-2 rounded-[22px] border-2 border-dashed text-sm transition
+        ${compact ? "p-5" : "p-9"} ${over ? "border-brand-400 bg-brand-50" : "border-slate-200 bg-shell/60 hover:border-slate-300 hover:bg-shell"}`}>
+      <div className="rounded-full bg-white p-2.5 text-ink shadow-sm">
         {busy ? <Loader2 size={18} className="animate-spin" /> : <UploadCloud size={18} />}
       </div>
       <span className="font-medium text-slate-800">{busy ? `Uploading ${progress}%` : label}</span>
@@ -251,8 +252,8 @@ export function FileDrop({ accept, label, hint, onFile, onFiles, busy, progress,
 
 export function FileSummary({ name, meta, status, action }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-      <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600"><CheckCircle2 size={18} /></div>
+    <div className="flex items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-card">
+      <div className="rounded-full bg-[#E7F8F0] p-2 text-ok"><CheckCircle2 size={18} /></div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium text-slate-900">{name}</div>
         <div className="text-xs text-slate-500">{meta}</div>
@@ -265,7 +266,7 @@ export function FileSummary({ name, meta, status, action }) {
 
 export function PreviewTable({ rows, maxCols = 14 }) {
   return (
-    <div className="max-h-[60vh] overflow-auto rounded-lg border border-slate-200">
+    <div className="max-h-[60vh] overflow-auto rounded-2xl bg-white shadow-card">
       <table className="w-full text-xs">
         <tbody className="divide-y divide-slate-100">
           {rows.map((r, i) => (
@@ -283,7 +284,7 @@ export function Confidence({ value, threshold }) {
   const low = value < threshold;
   return (
     <div className="flex items-center gap-2.5">
-      <div className="w-24"><Progress value={value} tone={low ? "brand" : "good"} /></div>
+      <div className="w-24"><Progress value={value} /></div>
       <span className={`text-sm tabular-nums ${low ? "font-semibold text-amber-700" : "text-slate-700"}`}>{value}%</span>
       {low && <span className="text-xs text-amber-700">below the {threshold}% threshold</span>}
     </div>

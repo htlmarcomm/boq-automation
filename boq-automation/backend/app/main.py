@@ -1,9 +1,11 @@
 import errno
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.auth import router as auth_router
 from app.api.routes import router
@@ -78,3 +80,19 @@ async def unexpected_error(request: Request, exc: Exception):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+# When the frontend has been built (frontend/dist), serve it from here too, so one address
+# (http://<this-pc>:8000) is the whole website for everyone on the network.
+_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (_DIST / "index.html").is_file():
+    app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        if path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        target = (_DIST / path).resolve()
+        if path and target.is_file() and _DIST in target.parents:
+            return FileResponse(target)
+        return FileResponse(_DIST / "index.html")

@@ -33,27 +33,21 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="grid min-h-screen place-items-center bg-gradient-to-br from-slate-50 via-white to-brand-50/60 px-4 py-10">
+    <div className="grid min-h-screen place-items-center bg-canvas px-4 py-10">
       <div className="w-full max-w-sm">
-        <div className="mb-7 flex items-center gap-2.5">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 text-[13px] font-bold text-white shadow-sm">BQ</div>
-          <div className="leading-tight">
-            <div className="text-[15px] font-semibold text-slate-900">BOQForage</div>
-            <div className="text-xs text-slate-500">Component automation</div>
-          </div>
-        </div>
+        <div className="mb-6 flex justify-center"><div className="rounded-full bg-white px-6 py-3 shadow-card"><img src="/htl-logo-full.png" alt="HTL – Raising the standards" className="h-16 w-auto" /></div></div>
 
-        <form onSubmit={submit} className="card p-6" noValidate>
-          <h1 className="text-lg font-semibold">Sign in</h1>
+        <form onSubmit={submit} className="card p-7 shadow-float" noValidate>
+          <h1 className="text-xl font-semibold">Sign in</h1>
           <p className="mt-1 text-sm text-slate-500">For authorised company members only.</p>
 
           {notice && !error && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700" role="status">
+            <div className="mt-4 flex items-start gap-2 rounded-2xl bg-shell px-3.5 py-2.5 text-sm text-slate-700" role="status">
               <Info size={16} className="mt-0.5 shrink-0 text-slate-500" /> {notice}
             </div>
           )}
           {error && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-800" role="alert">
+            <div className="mt-4 flex items-start gap-2 rounded-2xl bg-[#FDECEA] px-3.5 py-2.5 text-sm text-danger" role="alert">
               <AlertCircle size={16} className="mt-0.5 shrink-0" /> {error}
             </div>
           )}
@@ -74,7 +68,7 @@ export default function LoginPage() {
               </div>
             </div>
             <label className="flex items-center gap-2 text-sm text-slate-600">
-              <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-brand-600" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
               Keep me signed in on this device
             </label>
           </div>

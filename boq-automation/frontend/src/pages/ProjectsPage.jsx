@@ -26,10 +26,10 @@ function Card({ p, onChanged }) {
   const open = () => navigate(`/projects/${p.id}`);
   const label = p.archived ? "Open" : p.status === "draft" || p.status === "uploaded" ? "Open BOQ" : "Continue";
   return (
-    <div className="card flex flex-col p-5 transition hover:shadow-pop">
+    <div className="card flex flex-col p-6 transition hover:shadow-float">
       <div className="flex items-start gap-3">
         <button className="min-w-0 flex-1 text-left" onClick={open}>
-          <div className="truncate text-[15px] font-semibold text-slate-900" title={p.name}>{p.name}</div>
+          <div className="truncate text-[15px] font-semibold text-ink" title={p.name}>{p.name}</div>
           <div className="mt-0.5 h-5 truncate text-sm text-slate-500">{p.client_name}</div>
         </button>
         <Menu label={`Actions for ${p.name}`} items={items} />

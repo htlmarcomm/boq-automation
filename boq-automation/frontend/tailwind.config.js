@@ -8,14 +8,22 @@ export default {
       },
       colors: {
         brand: {
-          50: "#F1F4FE", 100: "#E2E8FC", 200: "#C5D1F8", 300: "#9DB0F1", 400: "#6F86E6",
-          500: "#4C63D9", 600: "#3A4FC4", 700: "#2F40A0", 800: "#29377F", 900: "#1E2757",
+          50: "#FFF1F0", 100: "#FFE1DF", 200: "#FFC4C0", 300: "#FF9992", 400: "#FF6A60",
+          500: "#FF2B2B", 600: "#EB2222", 700: "#C41A1A", 800: "#951414", 900: "#5E0D0D",
         },
-        canvas: "#F6F7F9",
+        ink: "#111111",
+        canvas: "#EDEDED",
+        shell: "#F4F4F5",
+        line: "#E7E7E7",
+        mute: "#6B6B6B",
+        danger: "#B42318",
+        ok: "#12B76A",
+        warn: "#F79009",
       },
       boxShadow: {
-        card: "0 1px 2px rgba(16,24,40,0.04), 0 1px 3px rgba(16,24,40,0.06)",
-        pop: "0 12px 32px -8px rgba(16,24,40,0.18), 0 4px 8px -4px rgba(16,24,40,0.08)",
+        card: "0 1px 2px rgba(17,17,17,0.03), 0 4px 16px -8px rgba(17,17,17,0.06)",
+        pop: "0 16px 40px -12px rgba(17,17,17,0.22), 0 4px 10px -4px rgba(17,17,17,0.08)",
+        float: "0 8px 28px -10px rgba(17,17,17,0.18)",
       },
       keyframes: {
         "slide-in": { from: { transform: "translateX(100%)" }, to: { transform: "translateX(0)" } },

@@ -65,17 +65,17 @@ function Header() {
         <Progress value={p.progress} tone={p.progress === 100 ? "good" : "brand"} />
       </div>
       {paused && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#FEF0C7]/70 px-4 py-3 text-sm text-[#7A2E0E]">
           <span>This project is paused. Everything done so far is saved{p.current_job?.status === "paused" && p.current_job.total
             ? `, including ${p.current_job.processed} of ${p.current_job.total} lines mapped` : ""}. Resume to continue.</span>
           {canPause && <button className="btn btn-secondary btn-sm" disabled={busy} onClick={toggle}><Play size={14} /> Resume</button>}
         </div>
       )}
-      {p.archived && <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">This project is archived and read-only. Restore it from the actions menu to work on it.</div>}
+      {p.archived && <div className="mb-5 rounded-2xl bg-white px-4 py-3 text-sm text-slate-700 shadow-card">This project is archived and read-only. Restore it from the actions menu to work on it.</div>}
       <nav className="mb-6 flex gap-1 overflow-x-auto border-b border-slate-200" aria-label="Project sections">
         {TABS.map(([to, label]) => (
           <NavLink key={label} to={`/projects/${p.id}${to}`} end={to === ""} className={({ isActive }) =>
-            `-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition ${isActive ? "border-brand-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}>
+            `-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition ${isActive ? "border-brand-500 text-ink" : "border-transparent text-slate-500 hover:text-slate-800"}`}>
             {label}
           </NavLink>
         ))}
@@ -101,7 +101,7 @@ export function ProjectOverview() {
   return (
     <div className="space-y-5">
       {!p.archived && (
-        <div className="card flex flex-wrap items-center gap-4 bg-gradient-to-br from-white to-brand-50/50 p-6">
+        <div className="card flex flex-wrap items-center gap-4 p-6">
           <div className="min-w-0 flex-1">
             <div className="eyebrow text-brand-600">Next step</div>
             <div className="mt-0.5 text-[17px] font-semibold text-slate-900">{next.title}</div>

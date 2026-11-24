@@ -39,7 +39,8 @@ from app.services.excel_processor.workbook import open_values
 warnings.filterwarnings("ignore", module="openpyxl")
 
 COMPONENT_FILL = "FFFFFF00"  # yellow, as on the components the regular export inserts
-PARENT_FILL = "FFF8CBAD"  # orange: the Item Brief of a BOQ description that has components mapped under it
+PARENT_FILL = "FFF8CBAD"  # orange/peach: the Item Brief of every BOQ description (item), mapped or not
+SECTION_FILL = "FFA9D08E"  # green: the Item Brief of every section / heading (the "super parents")
 # Left empty on every row (the user's choice): the order of the rows carries the hierarchy, and Kytes
 # numbers the tree itself. The tree is still built here, for the order and the checks.
 BLANK_KEYS = ("unique_no", "parent_no", "internal_ref")
@@ -768,9 +769,10 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     brief_col = tpl.cols["item_brief"]
     yellow: set[str] = set()
     orange: set[str] = set()
+    green: set[str] = set()
     highlighted: list[int] = []
     parents_marked: list[int] = []
-    with_components = {r.parent for r in rows if r.kind == "component" and r.parent is not None}
+    sections_marked: list[int] = []
     rendered = []
     for i, r in enumerate(rows):
         n = tpl.first_row + i
@@ -783,11 +785,16 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
             styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), COMPONENT_FILL)
             yellow.add(styles[brief_col])
             highlighted.append(n)
-        elif i in with_components:  # the description the components belong to: its Item Brief is orange
+        elif r.kind == "item":  # a BOQ description, whether or not components are mapped: orange/peach
             styles = dict(styles)
             styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), PARENT_FILL)
             orange.add(styles[brief_col])
             parents_marked.append(n)
+        elif r.kind == "section":  # headings above descriptions: green
+            styles = dict(styles)
+            styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), SECTION_FILL)
+            green.add(styles[brief_col])
+            sections_marked.append(n)
         attrs = re.sub(r'\s(?:hidden|outlineLevel|collapsed)="[^"]*"', "", exemplar.attrs) if exemplar else ""
         rendered.append(RawRow(n, attrs, render_row_body(values, n, styles, sst)))
     _replace_data(sb, tpl.first_row, rendered, template_last)
@@ -800,6 +807,10 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
         from app.services.excel_export.exporter import _runs
         add_override_format(sb, " ".join(f"{brief_col}{a}:{brief_col}{b}" for a, b in _runs(parents_marked)),
                             stylesheet.fill_dxf(PARENT_FILL))
+    if sections_marked:
+        from app.services.excel_export.exporter import _runs
+        add_override_format(sb, " ".join(f"{brief_col}{a}:{brief_col}{b}" for a, b in _runs(sections_marked)),
+                            stylesheet.fill_dxf(SECTION_FILL))
     pkg.set_text(part, sb.serialize())
     sst.flush()
     stylesheet.flush()
@@ -808,6 +819,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     pkg.save(destination)
     return {"sales_bom_part": part, "highlighted_rows": highlighted, "yellow_styles": sorted(yellow),
             "orange_rows": parents_marked, "orange_styles": sorted(orange),
+            "green_rows": sections_marked, "green_styles": sorted(green),
             "last_column": get_column_letter(last_col), "highlight_column": brief_col}
 
 
@@ -928,23 +940,24 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
             err(f"Sales BOM row {n}: {', '.join(others[:3])} highlighted; only a component's Item Brief may be")
     checks["components_highlighted"] = len(expected_rows)
 
-    # The Item Brief of every description that has components under it is orange, and no other cell is.
-    orange = set(written.get("orange_styles", []))
-    parents = {r.parent for r in rows if r.kind == "component" and r.parent is not None}
-    want_orange = {tpl.first_row + i for i in parents}
-    if set(written.get("orange_rows", [])) != want_orange:
-        err("Not every description with components was marked orange")
-    for n in want_orange:
-        cells = cell_styles(by_number[n]) if n in by_number else {}
-        if cells.get(brief_col) not in orange:
-            err(f"Sales BOM row {n}: the Item Brief of a mapped description is not orange")
-    for i in range(len(rows)):
-        n = tpl.first_row + i
-        cells = cell_styles(by_number[n]) if n in by_number else {}
-        stray = [c for c, st in cells.items() if st in orange and not (n in want_orange and c == brief_col)]
-        if stray:
-            err(f"Sales BOM row {n}: {', '.join(stray[:3])} is orange; only a mapped description's Item Brief may be")
-    checks["descriptions_marked_orange"] = len(want_orange)
+    # The Item Brief of every description (item) is orange/peach and of every section green; no other cell is.
+    for name, kind, styles_key, rows_key, label in (("orange", "item", "orange_styles", "orange_rows", "description"),
+                                                    ("green", "section", "green_styles", "green_rows", "section")):
+        fill_styles = set(written.get(styles_key, []))
+        want_rows = {tpl.first_row + i for i, r in enumerate(rows) if r.kind == kind}
+        if set(written.get(rows_key, [])) != want_rows:
+            err(f"Not every {label} was marked {name}")
+        for n in want_rows:
+            cells = cell_styles(by_number[n]) if n in by_number else {}
+            if cells.get(brief_col) not in fill_styles:
+                err(f"Sales BOM row {n}: the Item Brief of a {label} is not {name}")
+        for i in range(len(rows)):
+            n = tpl.first_row + i
+            cells = cell_styles(by_number[n]) if n in by_number else {}
+            stray = [c for c, st in cells.items() if st in fill_styles and not (n in want_rows and c == brief_col)]
+            if stray:
+                err(f"Sales BOM row {n}: {', '.join(stray[:3])} is {name}; only a {label}'s Item Brief may be")
+        checks[f"{label}s_marked_{name}"] = len(want_rows)
 
     # Structure: unique tree numbers, one root, every parent above its children.
     refs = [r.ref for r in rows]

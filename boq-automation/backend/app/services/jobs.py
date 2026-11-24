@@ -22,6 +22,7 @@ from app.services.item_master import store as item_master_store
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
 from app.services.ai_matching import rules as mapping_rules
 from app.services.ai_matching.providers import AI_MODES
+from app.services import gaps as gap_causes
 from app.services.ai_matching.requirements import build_requirement, precedent_key
 from app.services.ai_matching.retrieval import MasterIndexes
 from app.services.boq_parser import eligibility
@@ -665,7 +666,8 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
 
     def gap_row(d: BOQDescription, gap: str) -> dict:
         return {"row": d.row_number, "unique_no": d.unique_no, "description": d.description,
-                "context": " > ".join(d.context), "cost_sheet_type": d.cost_sheet_type, "status": d.status, "gap": gap}
+                "context": " > ".join(d.context), "cost_sheet_type": d.cost_sheet_type, "status": d.status, "gap": gap,
+                "cause": next(iter(gap_causes.classify(d)), "")}
 
     for d in descs:
         if d.status in ("incomplete", "zero"):  # no (or a zero) unit or quantity: never gets components

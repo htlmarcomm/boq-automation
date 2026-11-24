@@ -13,6 +13,7 @@ import {
   ClassSource, Confidence, COST_SHEET_TIP, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, Menu, Modal, PageHeader,
   Progress, Segmented, Spinner, Status,
 } from "../components/ui";
+import GapsPanel from "../components/GapsPanel";
 import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, needsReview, zeroSkipped } from "../utils/status";
 
 const EXTRA_FILTERS = [
@@ -672,6 +673,8 @@ export default function ReviewPage() {
                 <Progress value={all.length ? (approved / all.length) * 100 : 0} tone="good" />
               </div>
             </div>
+
+            <GapsPanel jobId={jobId} refreshKey={descs.length} />
 
             <div className="mb-4 flex flex-wrap items-center gap-3">
               <Segmented value={view} onChange={setView} options={[

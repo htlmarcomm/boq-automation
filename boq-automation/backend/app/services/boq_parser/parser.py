@@ -103,6 +103,7 @@ class SalesLine:
     ancestors: list[BoqRow] = field(default_factory=list)  # nearest first, project root excluded
     children: list[BoqRow] = field(default_factory=list)
     last_row: int = 0  # last sheet row belonging to this line
+    previous: "SalesLine | None" = None  # the line just above it under the same heading
 
     @property
     def context(self) -> list[str]:
@@ -111,6 +112,14 @@ class SalesLine:
     @property
     def is_mapped(self) -> bool:
         return bool(self.children)
+
+
+def link_siblings(lines: list["SalesLine"]) -> None:
+    """Remember each line's neighbour above it under the same heading, so a fragment such as
+    "Air Qty: 6000 CFM" can borrow the item it describes."""
+    for before, line in zip(lines, lines[1:]):
+        same = [a.unique_no for a in line.ancestors[:1]] == [a.unique_no for a in before.ancestors[:1]]
+        line.previous = before if same else None
 
 
 @dataclass
@@ -224,6 +233,7 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
                 continue
             owner.children.append(x)
             owner.last_row = max(owner.last_row, x.row)
+    link_siblings(lines)
     return ParsedBoq(sheet, header_row, rows, lines, warnings, {"format": "sales_bom", "sheet": sheet,
                                                                 "header_row": header_row})
 
@@ -404,6 +414,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     warnings.extend(_unit_qty_warnings(rows))
     if plan is not None:
         plan = _assign_figures(plan, lines, row_figures, figure_problems, warnings)
+    link_siblings(lines)
     return ParsedBoq(ws.title, header_row, rows, lines, warnings, layout, locations=plan)
 
 

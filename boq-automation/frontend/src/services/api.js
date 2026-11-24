@@ -118,6 +118,7 @@ export const api = {
   job: (id) => get(`/jobs/${id}`),
   createJob: (body) => post("/jobs", body),
   descriptions: (id) => get(`/jobs/${id}/descriptions`),
+  jobGaps: (id) => get(`/jobs/${id}/gaps`),
   mappingMetrics: (jobId) => get("/metrics/mapping", { job_id: jobId }),
 
   approve: (id) => post(`/mappings/${id}/approve`),

@@ -41,6 +41,8 @@ def mapping_report(path: Path, rows: list[dict]) -> None:
 
 
 def unmatched_report(path: Path, rows: list[dict]) -> None:
-    headers = ["BOQ Row", "Unique No", "Parent Description", "Sections", "Cost Sheet Type", "Status", "Gap"]
-    keys = ["row", "unique_no", "description", "context", "cost_sheet_type", "status", "gap"]
+    headers = ["BOQ Row", "Unique No", "Parent Description", "Sections", "Cost Sheet Type", "Status", "Why", "Gap"]
+    keys = ["row", "unique_no", "description", "context", "cost_sheet_type", "status", "cause_label", "gap"]
+    from app.services.gaps import CAUSES
+    rows = [{**r, "cause_label": CAUSES.get(r.get("cause"), ("",))[0]} for r in rows]
     _write(path, "Unmatched", headers, [[r.get(k) for k in keys] for r in rows])

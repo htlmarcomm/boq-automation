@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileCheck2, FileSpreadsheet, RefreshCw, Upload, XCircle } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useFeedback } from "./feedback";
-import { dateText, Disclosure, Segmented, Spinner, Status } from "./ui";
+import { dateText, Disclosure, Spinner, Status } from "./ui";
 
 /*
  * Final BOQ in the Kytes Sales BOM format. Everything shown here comes from the server:
- * the summary and validation of the generated file, and a preview read back from that file.
+ * the summary and validation of the generated file.
  */
 
 const STATUS_TEXT = {
@@ -15,10 +15,6 @@ const STATUS_TEXT = {
   passed_with_warnings: ["Validation passed with warnings", "text-amber-700"],
   failed: ["Validation failed", "text-rose-700"],
 };
-const KEY_COLUMNS = ["Item Brief", "Description", "Sales Item", "Cost Sheet Type", "Billable Qty", "Qty UOM", "Selling Rate", "ClassName", "Item No.", "Item Type"];
-/** Template headers carry trailing spaces, double spaces and a "*" for mandatory columns. */
-const norm = (h) => String(h ?? "").replace(/\*/g, "").replace(/\s+/g, " ").trim();
-const PAGE = 300;
 
 function Template({ info, onChanged }) {
   const { can } = useAuth();
@@ -153,86 +149,6 @@ function Details({ rec }) {
   );
 }
 
-function kindOf(row, typeIndex) {
-  if (row.class_name) return "component";
-  return row.cells[typeIndex] === "Section" ? "section" : "item";
-}
-
-function Preview({ rec }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
-  const [kind, setKind] = useState("all");
-  const [q, setQ] = useState("");
-  const [all, setAll] = useState(false);
-  const [limit, setLimit] = useState(PAGE);
-  useEffect(() => { setData(null); api.kytesPreview(rec.id).then(setData).catch((e) => setError(errorText(e))); }, [rec.id]);
-
-  const view = useMemo(() => {
-    if (!data) return null;
-    const refIndex = -1; // Unique No is left empty in the file
-    const typeIndex = data.columns.findIndex((h) => norm(h) === "Item Type");
-    const shown = data.columns.map((h, i) => [h, i]).filter(([h]) => all || KEY_COLUMNS.includes(norm(h)));
-    const term = q.trim().toLowerCase();
-    const rows = data.rows.map((r) => ({ ...r, kind: kindOf(r, typeIndex) }))
-      .filter((r) => kind === "all" || r.kind === kind)
-      .filter((r) => !term || r.cells.some((c) => String(c ?? "").toLowerCase().includes(term)) || (r.item_no ?? "").toLowerCase().includes(term));
-    const counts = { section: 0, item: 0, component: 0 };
-    data.rows.forEach((r) => { counts[kindOf(r, typeIndex)] += 1; });
-    return { refIndex, shown, rows, counts };
-  }, [data, kind, q, all]);
-
-  if (error) return <div className="px-6 py-4 text-sm text-rose-700">{error}</div>;
-  if (!view) return <Spinner text="Reading the generated workbook" />;
-  const tone = { section: "bg-slate-50 font-medium text-slate-900", item: "text-slate-800", component: "bg-amber-50/40 text-slate-600" };
-  return (
-    <div className="px-6 pb-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <Segmented value={kind} onChange={(v) => { setKind(v); setLimit(PAGE); }} options={[
-          { value: "all", label: "All", count: data.total }, { value: "section", label: "Sections", count: view.counts.section },
-          { value: "item", label: "BOQ items", count: view.counts.item }, { value: "component", label: "Components", count: view.counts.component },
-        ]} />
-        <div className="flex items-center gap-3">
-          <input className="input !w-56 text-[13px]" placeholder="Search rows" value={q} onChange={(e) => { setQ(e.target.value); setLimit(PAGE); }} />
-          <label className="flex items-center gap-1.5 text-[13px] text-slate-600"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> All {data.columns.length} columns</label>
-        </div>
-      </div>
-      <div className="max-h-[65vh] overflow-auto rounded-lg border border-slate-200">
-        <table className="w-full text-xs">
-          <thead className="sticky top-0 z-10 bg-slate-100 text-left text-slate-600">
-            <tr>
-              {view.shown.map(([h]) => <th key={h} className="whitespace-nowrap px-2.5 py-2 font-medium">{norm(h)}</th>)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {view.rows.slice(0, limit).map((r, i) => {
-              const depth = String(r.cells[view.refIndex] ?? "").split(".").length - 1;
-              return (
-                <tr key={i} className={r.kind === "component" ? "bg-yellow-200/70 text-slate-800" : tone[r.kind]}>
-                  {view.shown.map(([h, j]) => {
-                    const c = r.cells[j];
-                    const isRef = j === view.refIndex;
-                    const long = norm(h) === "Description" || norm(h) === "Item Brief";
-                    return (
-                      <td key={h} className={`px-2.5 py-1.5 align-top ${long ? "min-w-[260px] max-w-[420px]" : "whitespace-nowrap"}`}
-                        style={isRef ? { paddingLeft: `${10 + Math.min(depth, 8) * 10}px` } : undefined}>
-                        {long ? <div className="line-clamp-3 whitespace-pre-line" title={c ?? ""}>{c}</div> : c}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-        <span>Showing {Math.min(limit, view.rows.length)} of {view.rows.length} rows{data.truncated ? ` (preview limited to the first ${data.rows.length} of ${data.total})` : ""}. Read from the generated file.</span>
-        {view.rows.length > limit && <button className="btn btn-ghost btn-sm" onClick={() => setLimit(limit + PAGE)}>Show more</button>}
-      </div>
-    </div>
-  );
-}
-
 export default function KytesBoq({ jobId, pending, disabled }) {
   const { can } = useAuth();
   const { notify, confirm } = useFeedback();
@@ -294,12 +210,6 @@ export default function KytesBoq({ jobId, pending, disabled }) {
           <div className="border-t border-slate-100" />
           <Summary rec={latest} />
           <Details rec={latest} />
-          {latest.status === "verified" && (
-            <div className="border-t border-slate-100 pt-4">
-              <div className="mb-3 px-6 text-sm font-medium text-slate-700">Preview of the generated Sales BOM sheet</div>
-              <Preview rec={latest} />
-            </div>
-          )}
           {records.length > 1 && (
             <div className="border-t border-slate-100 px-6 py-4">
               <Disclosure title={`Earlier Kytes BOQs of this run (${records.length - 1})`}>

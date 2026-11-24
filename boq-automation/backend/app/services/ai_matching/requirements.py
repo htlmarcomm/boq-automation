@@ -271,10 +271,49 @@ def _is_spec_only(own: str) -> bool:
 OWN_OVERRIDES = ("sizes", "dims", "models", "gauge", "sqmm", "core", "refrigerants", "forms", "sides")
 
 
+# "Air Qty: 6000 CFM", "Static pressure = 25 mm": a label and a figure, naming no item.
+LABEL_VALUE_RE = re.compile(r"^\s*([A-Za-z][A-Za-z .()/&-]{1,34}?)\s*[:=]\s*(\d[^:=]*)$")
+
+
+def label_value(text: str) -> str:
+    """The value of a "Label: 6000 CFM" fragment, else ''."""
+    m = LABEL_VALUE_RE.match(text or "")
+    label = tokens(canon(m.group(1))) if m else []
+    if not m or len(label) > 3 or set(label) & EQUIPMENT_NOUNS:
+        return ""
+    return m.group(2).strip()
+
+
+def is_fragment(text: str) -> bool:
+    """A line that cannot be matched by itself: only figures, or a label and its figure."""
+    if label_value(text):
+        return True
+    head = strip_activity(split_clauses_typed(canon(text))[0])
+    return _is_spec_only(head)
+
+
+def borrowed_context(line: SalesLine) -> list[str]:
+    """For a fragment under no heading, the item it describes: the nearest line above it that
+    names something (looking back over other fragments). Shown to the engineer as the line's context."""
+    if line.context or not is_fragment(line.row.text):
+        return []
+    prev, steps = line.previous, 0
+    while prev is not None and steps < 4:
+        if not is_fragment(prev.row.text):
+            return [prev.row.text]
+        prev, steps = prev.previous, steps + 1
+    return []
+
+
 def build_requirement(line: SalesLine) -> Requirement:
     own_raw = line.row.text
+    value = label_value(own_raw)
+    if value:  # "Air Qty: 6000 CFM": only the figure describes the item
+        own_raw = value
     own = canon(own_raw)
-    ctx = [canon(c) for c in line.context]
+    borrowed = borrowed_context(line)
+    line_context = line.context or borrowed
+    ctx = [canon(c) for c in line_context]
     activities = _activities(own, ctx, line.row.cost_sheet_type)
 
     included = [strip_activity(m.group(1)) for m in INCLUDED_RE.finditer(own)]
@@ -335,7 +374,7 @@ def build_requirement(line: SalesLine) -> Requirement:
             setattr(attrs, key, set(own_value))
     attrs.capacity.update(attrs_own.capacity)
 
-    req = Requirement(text=own_raw, specification=own_raw if spec_only else "", context=line.context,
+    req = Requirement(text=line.row.text, specification=own_raw if spec_only else "", context=line_context,
                       component=head.title(), activities=activities, attrs=attrs,
                       additional=additional, included=included, head=head,
                       stated_activities=stated_activities(own, ctx))

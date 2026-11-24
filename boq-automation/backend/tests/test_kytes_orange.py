@@ -1,5 +1,5 @@
-"""In the Kytes export, the Item Brief of a BOQ description that has components mapped is orange; its
-components stay yellow, and descriptions with nothing mapped keep the template's own look."""
+"""Colour format of the Kytes export's Item Brief: sections green, every BOQ description orange/peach
+(mapped or not), components yellow."""
 import openpyxl
 
 from app.services.boq_parser.parser import parse_boq
@@ -38,18 +38,15 @@ def test_mapped_descriptions_are_orange_and_components_yellow(tmp_path):
     written = kytes.write_workbook(tpl, rows, out)
     result = kytes.verify(tpl, out, rows, parsed, lines, written)
     assert result["ok"], result["errors"]
-    assert result["checks"]["descriptions_marked_orange"] == 1
+    items = [i for i, r in enumerate(rows) if r.kind == "item"]
+    sections = [i for i, r in enumerate(rows) if r.kind == "section"]
+    assert result["checks"]["descriptions_marked_orange"] == len(items) > 1
+    assert result["checks"]["sections_marked_green"] == len(sections) >= 1
 
     ws = openpyxl.load_workbook(out)["Sales BOM"]
-    fills = {}
+    want = {"section": kytes.SECTION_FILL, "item": kytes.PARENT_FILL, "component": kytes.COMPONENT_FILL}
     for i, r in enumerate(rows):
         cell = ws.cell(tpl.first_row + i, 4)
-        fills[i] = cell.fill.fgColor.rgb if cell.fill.fill_type else None
-    parent_index = next(i for i, r in enumerate(rows) if r.kind == "component") and rows[
-        next(i for i, r in enumerate(rows) if r.kind == "component")].parent
-    assert fills[parent_index] == kytes.PARENT_FILL
-    for i, r in enumerate(rows):
-        if r.kind == "component":
-            assert fills[i] == kytes.COMPONENT_FILL
-        elif i != parent_index:
-            assert fills[i] not in (kytes.PARENT_FILL, kytes.COMPONENT_FILL)
+        assert cell.fill.fgColor.rgb == want[r.kind], (r.kind, r.text)
+    assert any(r.kind == "item" and not any(c.parent == i for c in rows if c.kind == "component")
+               for i, r in enumerate(rows)), "the sample should include a description with nothing mapped"

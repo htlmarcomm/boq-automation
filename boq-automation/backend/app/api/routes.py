@@ -19,7 +19,7 @@ from app.models.tables import (
     ItemMasterUpload, KnowledgeComponent, KnowledgeParent, KytesExport, MappingApproval, ProcessingHistory, User,
 )
 from app.schemas import api as s
-from app.services import jobs, kytes_service, metrics, projects
+from app.services import gaps as gap_causes, jobs, kytes_service, metrics, projects
 from app.services.item_master import bundle, exclusions, store as item_master_store
 from app.services.excel_export import kytes
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
@@ -430,6 +430,14 @@ def descriptions(jid: int, db: Session = Depends(get_db), user: User = Depends(c
         for m in d.mappings:
             m.excluded = blocked.get(m.item_no, "")  # not stored: read from the Item Master every time
     return rows
+
+
+@router.get("/jobs/{jid}/gaps")
+def gaps(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Lines with no (or only partial) suggestion, grouped by why."""
+    job_for(db, user, jid)
+    rows = db.scalars(select(BOQDescription).where(BOQDescription.job_id == jid).order_by(BOQDescription.row_number)).all()
+    return gap_causes.summarize(rows)
 
 
 @router.get("/jobs/{jid}/audit")

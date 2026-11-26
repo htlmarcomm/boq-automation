@@ -391,9 +391,10 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
     if size_unstated and strength < STRONG_HISTORY:
         # Rule 7 from the other side: the diameter is never guessed for the line.
         out.score = min(out.score, SIZE_UNSTATED_CAP)
-    if capacity_unstated and c.work and item.activity == "installation":
-        # Dismantling or lifting a hi-wall unit is priced the same whatever its capacity; a record that
-        # names the work and the unit type but no capacity stays a normal choice.
+    if capacity_unstated and (c.work or c.install_like) and item.activity == "installation":
+        # Installing (or dismantling, or lifting) a VRF outdoor unit is one labour record whatever the
+        # unit's capacity; a record that names the work and the unit type but no capacity stays a normal
+        # choice. A record that states the matching capacity still ranks above it.
         out.score = max(0, out.score - 4)
     elif capacity_unstated and strength < STRONG_HISTORY:
         # Price follows capacity, so a capacity-less record stays a candidate an engineer can

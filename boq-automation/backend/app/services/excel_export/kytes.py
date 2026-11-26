@@ -756,6 +756,26 @@ def _exemplars(tpl: Template, doc: SheetDoc) -> dict[str, RawRow | None]:
     return found
 
 
+def super_parents(rows: list[KRow]) -> set[int]:
+    """Indexes of the section rows that head a numbered hierarchy: "10" above "10.1", "10.1.1"...
+    A section whose BOQ number has no numbered rows below it, or that sits under another numbered
+    row ("10.1"), is not one."""
+    def num(r: KRow) -> str:
+        return (r.client_ref or "").strip().rstrip(".")
+    refs = {num(r) for r in rows if r.kind != "component"} - {""}
+    out = set()
+    for i, r in enumerate(rows):
+        ref = num(r)
+        if r.kind != "section" or not ref:
+            continue
+        parts = ref.split(".")
+        has_parent = any(".".join(parts[:k]) in refs for k in range(1, len(parts)))
+        has_child = any(o.startswith(ref + ".") for o in refs)
+        if has_child and not has_parent:
+            out.add(i)
+    return out
+
+
 def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> dict:
     """Fill the Sales BOM sheet below its headers. Every other part of the workbook stays as it is."""
     pkg = XlsxPackage(tpl.path)
@@ -775,6 +795,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     parents_marked: list[int] = []
     sections_marked: list[int] = []
     rendered = []
+    supers = super_parents(rows)
     for i, r in enumerate(rows):
         n = tpl.first_row + i
         exemplar = ex.get("root" if r.parent is None else r.kind)
@@ -791,7 +812,7 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
             styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), PARENT_FILL)
             orange.add(styles[brief_col])
             parents_marked.append(n)
-        elif r.kind == "section":  # headings above descriptions: green
+        elif r.kind == "section" and i in supers:  # only the head of a numbered hierarchy: green
             styles = dict(styles)
             styles[brief_col] = stylesheet.filled(styles.get(brief_col, base.get(brief_col, "0")), SECTION_FILL)
             green.add(styles[brief_col])
@@ -957,7 +978,8 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
     for name, kind, styles_key, rows_key, label in (("orange", "item", "orange_styles", "orange_rows", "description"),
                                                     ("green", "section", "green_styles", "green_rows", "section")):
         fill_styles = set(written.get(styles_key, []))
-        want_rows = {tpl.first_row + i for i, r in enumerate(rows) if r.kind == kind}
+        want_rows = ({tpl.first_row + i for i in super_parents(rows)} if kind == "section"
+                     else {tpl.first_row + i for i, r in enumerate(rows) if r.kind == kind})
         if set(written.get(rows_key, [])) != want_rows:
             err(f"Not every {label} was marked {name}")
         for n in want_rows:

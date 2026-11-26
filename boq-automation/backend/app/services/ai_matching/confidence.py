@@ -59,6 +59,17 @@ class Assessment:
     review_reasons: list[str] = field(default_factory=list)
 
 
+# Requirements a labour record does not need to state (see assess).
+SIZE_LIKE = ("diameter/size", "dimensions", "thickness", "capacity", "cable size", "core count", "gauge")
+
+
+def _labour(c) -> bool:
+    """An installation record: filed under an installation type, or worded as installation work."""
+    from app.core.cost_sheets import REGISTRY
+    t = REGISTRY.get(c.cost_sheet_type)
+    return (t.activity == "installation") if t else bool(getattr(c, "install_like", False))
+
+
 def technical_check(req: Attrs | None, has: Attrs, model_hit: bool) -> tuple[list[str], list[str]]:
     """(verified, unverified) critical requirements of the line. Conflicts never get here; what is
     left is whether the component itself states what the line asks for."""
@@ -106,6 +117,15 @@ def assess(sel, threshold: int, enabled: bool, line_concerns: list[str] | None =
         return Assessment(0, False, factors, ["No evidence was recorded for this component"])
 
     verified, missing = technical_check(sel.req_attrs, sel.component.attrs, scored.model_hit)
+    if _labour(sel.component):
+        # An installation (labour) record such as "INSTALLATION OF COPPER ARMOURED CABLE" serves every
+        # size of the item; a size it does not state is not a gap. One it does state was already checked
+        # against the line (a different size is a conflict and never gets here).
+        has = sel.component.attrs
+        stated = bool(has.sizes or has.soft_sizes or has.dims or has.thickness or has.capacity or has.sqmm
+                      or has.core or has.gauge)
+        if not stated:
+            missing = [m for m in missing if not m.startswith(SIZE_LIKE)]
     # What the component is counts as evidence of fit, never as a verified technical attribute: on its
     # own it does not open auto-approval (see the reasons below).
     identity = []

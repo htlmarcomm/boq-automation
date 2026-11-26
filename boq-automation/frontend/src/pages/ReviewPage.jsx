@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, BookOpenCheck, Check, ChevronRight, ClipboardCheck, Eye, Flag, Pencil, Plus, RefreshCw, Replace,
-  RotateCcw, Search, ShieldCheck, Tag, ThumbsDown, Trash2,
+  RotateCcw, Search, ShieldCheck, Tag, ThumbsDown, Trash2, X,
 } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
@@ -230,21 +230,27 @@ function Reclassify({ m, types, onSave, onClose }) {
 
 function Picker({ masterId, types, d, replacing, onDone, onClose }) {
   const [q, setQ] = useState("");
+  const [type, setType] = useState(""); // "" = every Cost Sheet Type this run maps
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
-  const [pick, setPick] = useState(null);
+  const [pick, setPick] = useState(null); // the record whose details are open (or, when replacing, the choice)
   const [pickRaw, setPickRaw] = useState(null);
+  const [basket, setBasket] = useState([]); // adding: every record ticked, kept across searches
   const [saving, setSaving] = useState(false);
   const taken = new Set(live(d).map((m) => m.item_no));
-  const suggestions = d.candidates.filter((c) => c.decision !== "rejected" && !taken.has(c.item_no));
+  const suggestions = d.candidates.filter((c) => c.decision !== "rejected" && !taken.has(c.item_no)
+    && (!type || c.cost_sheet_type === type));
+  const multi = !replacing;
+  const inBasket = (i) => basket.some((b) => b.item_no === i.item_no);
+  const toggle = (i) => setBasket((b) => (b.some((x) => x.item_no === i.item_no) ? b.filter((x) => x.item_no !== i.item_no) : [...b, i]));
 
   useEffect(() => {
     if (!q.trim()) { setItems(null); return; }
     const t = setTimeout(() => {
-      api.searchItems(masterId, q, "", 30, 0, types).then((r) => setItems(r.items)).catch((e) => setError(errorText(e)));
+      api.searchItems(masterId, q, type, 30, 0, types).then((r) => setItems(r.items)).catch((e) => setError(errorText(e)));
     }, 250);
     return () => clearTimeout(t);
-  }, [q, masterId]); // eslint-disable-line
+  }, [q, masterId, type]); // eslint-disable-line
 
   useEffect(() => {
     setPickRaw(null);
@@ -253,23 +259,36 @@ function Picker({ masterId, types, d, replacing, onDone, onClose }) {
 
   const fromCandidate = (c) =>
     ({ item_no: c.item_no, item_brief: c.item_brief, cost_sheet_type: c.cost_sheet_type, uom: "", cost: 0, family: "" });
-  const list = items ?? suggestions.map(fromCandidate);
+  const list = (items ?? suggestions.map(fromCandidate)).filter((i) => !taken.has(i.item_no));
 
   async function confirm() {
-    if (!pick) return;
+    const chosen = multi ? basket : pick ? [pick] : [];
+    if (!chosen.length) return;
     setSaving(true);
-    try { await onDone(pick); } catch (e) { setError(errorText(e)); setSaving(false); }
+    try { await onDone(multi ? chosen : chosen[0]); } catch (e) { setError(errorText(e)); setSaving(false); }
   }
 
   const facts = (raw) =>
     ["Family", "Make", "Model", "Size", "QuantityUom", "Description"].map((k) => [k === "QuantityUom" ? "UOM" : k, raw?.[k] ?? ""]).filter(([, v]) => v);
 
-  return (
-    <Drawer title={replacing ? "Replace component" : "Add component"} subtitle={d.description} onClose={onClose}
-      footer={pick ? (<>
+  const addLabel = saving ? "Saving" : basket.length > 1 ? `Add ${basket.length} components` : "Add component";
+  const footer = pick
+    ? (<>
         <button className="btn btn-secondary" onClick={() => setPick(null)}>Back</button>
-        <button className="btn btn-primary" disabled={saving} onClick={confirm}>{saving ? "Saving" : replacing ? "Replace" : "Add component"}</button>
-      </>) : undefined}>
+        {multi
+          ? <button className="btn btn-primary" onClick={() => { if (!inBasket(pick)) toggle(pick); setPick(null); }}>
+              {inBasket(pick) ? "Selected" : "Select"}</button>
+          : <button className="btn btn-primary" disabled={saving} onClick={confirm}>{saving ? "Saving" : "Replace"}</button>}
+      </>)
+    : multi && basket.length > 0
+      ? (<>
+          <button className="btn btn-secondary" onClick={() => setBasket([])}>Clear selection</button>
+          <button className="btn btn-primary" disabled={saving} onClick={confirm}>{addLabel}</button>
+        </>)
+      : undefined;
+
+  return (
+    <Drawer title={replacing ? "Replace component" : "Add components"} subtitle={d.description} onClose={onClose} footer={footer}>
       <ErrorNote text={error} />
       {pick ? (
         <div className="space-y-4">
@@ -295,24 +314,54 @@ function Picker({ masterId, types, d, replacing, onDone, onClose }) {
         </div>
       ) : (
         <>
-          <div className="relative">
-            <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
-            <input autoFocus className="input pl-9" placeholder="Search the Item Master by brief or Item No." aria-label="Search Item Master" value={q} onChange={(e) => setQ(e.target.value)} />
+          {multi && basket.length > 0 && (
+            <div className="mb-4 rounded-xl border border-brand-200 bg-brand-50/40 p-3">
+              <div className="mb-2 text-xs font-medium text-brand-700">Selected ({basket.length})</div>
+              <ul className="space-y-1.5">
+                {basket.map((b) => (
+                  <li key={b.item_no} className="flex items-center gap-2 text-sm">
+                    <span className="min-w-0 flex-1 truncate text-slate-900">{b.item_brief}</span>
+                    <span className="shrink-0 text-xs text-slate-500"><span className="font-mono">{b.item_no}</span> · {b.cost_sheet_type}</span>
+                    <button className="btn btn-ghost btn-sm" aria-label={`Remove ${b.item_brief} from the selection`} onClick={() => toggle(b)}><X size={14} /></button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+              <input autoFocus className="input pl-9" placeholder="Search the Item Master by brief or Item No." aria-label="Search Item Master" value={q} onChange={(e) => setQ(e.target.value)} />
+            </div>
+            {types.length > 1 && (
+              <select className="input w-auto" aria-label="Cost Sheet Type" value={type} onChange={(e) => setType(e.target.value)}>
+                <option value="">All types</option>
+                {types.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            )}
           </div>
+          {multi && <p className="mt-2 text-xs text-slate-500">Tick every component this line needs (supply and installation), then add them together. You can search again without losing your selection.</p>}
           <div className="eyebrow mb-2 mt-5">{items ? `Search results (${items.length})` : "Suggested by the engine"}</div>
-          {list.length === 0 ? <p className="text-sm text-slate-500">{items ? `No ${types.join(" or ")} record matches.` : "Type to search the Item Master."}</p> : (
+          {list.length === 0 ? <p className="text-sm text-slate-500">{items ? `No ${type || types.join(" or ")} record matches.` : "Type to search the Item Master."}</p> : (
             <ul className="space-y-2">
-              {list.map((i) => (
-                <li key={i.item_no}>
-                  <button onClick={() => setPick(i)} className="flex w-full items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:border-brand-300 hover:bg-brand-50/30">
-                    <div className="min-w-0 flex-1">
+              {list.map((i) => {
+                const on = multi && inBasket(i);
+                return (
+                  <li key={i.item_no} className={`flex items-center gap-2 rounded-xl border px-4 py-3 transition ${on ? "border-brand-500 bg-brand-50/40" : "border-slate-200 hover:border-brand-300 hover:bg-brand-50/30"}`}>
+                    {multi && (
+                      <input type="checkbox" className="accent-brand-600" checked={on} onChange={() => toggle(i)}
+                        aria-label={`Select ${i.item_brief}`} />
+                    )}
+                    <button onClick={() => (multi ? toggle(i) : setPick(i))} className="min-w-0 flex-1 text-left">
                       <div className="text-sm font-medium text-slate-900">{i.item_brief}</div>
                       <div className="mt-0.5 text-xs text-slate-500"><span className="font-mono">{i.item_no}</span> · {i.cost_sheet_type}{i.uom ? ` · ${i.uom}` : ""}</div>
-                    </div>
-                    <ChevronRight size={16} className="text-slate-400" />
-                  </button>
-                </li>
-              ))}
+                    </button>
+                    <button className="btn btn-ghost btn-sm" onClick={() => setPick(i)} aria-label={`Details of ${i.item_brief}`} title="Details">
+                      <ChevronRight size={16} className="text-slate-400" />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </>
@@ -725,12 +774,25 @@ export default function ReviewPage() {
       {picker && job && (
         <Picker masterId={job.item_master_upload_id} types={job.config.cost_sheet_types} d={picker.d} replacing={picker.replacing}
           onClose={() => setPicker(null)}
-          onDone={async (item) => {
+          onDone={async (chosen) => {
             const p = picker;
-            if (p.replacing) await api.replace(p.replacing.id, item.item_no);
-            else await api.addMapping(p.d.id, item.item_no);
+            if (p.replacing) {
+              await api.replace(p.replacing.id, chosen.item_no);
+              setPicker(null);
+              notify(`Replaced with ${chosen.item_brief}`);
+              load(); refreshProgress();
+              return;
+            }
+            // Several components (supply and installation): added one after another; one that fails
+            // (already on the line, say) does not stop the rest, and every failure is reported.
+            const added = [], failed = [];
+            for (const item of chosen) {
+              try { await api.addMapping(p.d.id, item.item_no); added.push(item); }
+              catch (e) { failed.push(`${item.item_no}: ${errorText(e)}`); }
+            }
             setPicker(null);
-            notify(p.replacing ? `Replaced with ${item.item_brief}` : `Added ${item.item_brief}`);
+            if (added.length) notify(added.length === 1 ? `Added ${added[0].item_brief}` : `Added ${added.length} components`);
+            if (failed.length) notify(`Not added: ${failed.join("; ")}`, "error");
             load(); refreshProgress();
           }} />
       )}

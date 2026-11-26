@@ -1,5 +1,5 @@
-"""Colour format of the Kytes export's Item Brief: sections green, every BOQ description orange/peach
-(mapped or not), components yellow."""
+"""Colour format of the Kytes export's Item Brief: the head of a numbered hierarchy (10 above 10.1, 10.1.1)
+green, every BOQ description orange/peach (mapped or not), components yellow; other sections unfilled."""
 import openpyxl
 
 from app.services.boq_parser.parser import parse_boq
@@ -39,14 +39,31 @@ def test_mapped_descriptions_are_orange_and_components_yellow(tmp_path):
     result = kytes.verify(tpl, out, rows, parsed, lines, written)
     assert result["ok"], result["errors"]
     items = [i for i, r in enumerate(rows) if r.kind == "item"]
-    sections = [i for i, r in enumerate(rows) if r.kind == "section"]
+    supers = kytes.super_parents(rows)
     assert result["checks"]["descriptions_marked_orange"] == len(items) > 1
-    assert result["checks"]["sections_marked_green"] == len(sections) >= 1
+    assert result["checks"]["sections_marked_green"] == len(supers)
 
     ws = openpyxl.load_workbook(out)["Sales BOM"]
     want = {"section": kytes.SECTION_FILL, "item": kytes.PARENT_FILL, "component": kytes.COMPONENT_FILL}
     for i, r in enumerate(rows):
         cell = ws.cell(tpl.first_row + i, 4)
-        assert cell.fill.fgColor.rgb == want[r.kind], (r.kind, r.text)
+        if r.kind == "section" and i not in supers:
+            assert cell.fill.fgColor.rgb != kytes.SECTION_FILL, ("not a super parent", r.text)
+        else:
+            assert cell.fill.fgColor.rgb == want[r.kind], (r.kind, r.text)
     assert any(r.kind == "item" and not any(c.parent == i for c in rows if c.kind == "component")
                for i, r in enumerate(rows)), "the sample should include a description with nothing mapped"
+
+
+def test_only_the_head_of_a_numbered_hierarchy_is_a_super_parent():
+    K = kytes.KRow
+    rows = [K("section", "project", "Project"),
+            K("section", "boq", "HVAC", client_ref="10"),            # 10 > 10.1 > 10.1.1: green
+            K("section", "boq", "Ducting", client_ref="10.1"),       # under 10: not green
+            K("item", "boq", "GI duct", client_ref="10.1.1"),
+            K("section", "boq", "Notes", client_ref="11"),           # nothing numbered below it: not green
+            K("item", "boq", "Standalone", client_ref="12"),
+            K("section", "boq", "Plumbing", client_ref="20."),       # "20." with 20.1 below: green
+            K("item", "boq", "Pipe", client_ref="20.1"),
+            K("section", "boq", "Unnumbered heading")]               # no number: not green
+    assert kytes.super_parents(rows) == {1, 6}

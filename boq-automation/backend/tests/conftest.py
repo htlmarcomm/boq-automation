@@ -16,6 +16,8 @@ os.environ["BOQ_ENV_FILE"] = f"{_tmp}/no.env"
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp}/test.db")
 os.environ["STORAGE_DIR"] = f"{_tmp}/storage"
 os.environ["AI_MODE"] = "mock"
+# The engineers' real mapping_logic.md must never change what the suite expects.
+os.environ["MAPPING_LOGIC_PATH"] = f"{_tmp}/no_mapping_logic.md"
 os.environ["ANTHROPIC_API_KEY"] = ""
 # The general suite's fixtures are Daikin records and it tests matching mechanics, which do not depend
 # on brand: it runs with the brand exclusion off. tests/test_exclusion.py turns the rule on.

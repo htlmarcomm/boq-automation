@@ -303,11 +303,11 @@ def test_role_change_applies_immediately():
     make_user("promo", "boq_user")
     c = new_client()
     bearer(c, login(c, "promo").json()["access_token"])
-    assert c.get("/api/historical").status_code == 403
+    assert c.get("/api/users/directory").status_code == 403
     admin = signed_in(new_client())
     uid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "promo")
     admin.patch(f"/api/users/{uid}", json={"role": "boq_manager"})
-    assert c.get("/api/historical").status_code == 200
+    assert c.get("/api/users/directory").status_code == 200
     admin.patch(f"/api/users/{uid}", json={"role": "boq_user"})
 
 
@@ -357,7 +357,9 @@ def test_health_stays_public():
     ("boq_user", "/api/historical/reprocess-all", "post", False),
     ("boq_user", "/api/users/directory", "get", False),
     ("boq_user", "/api/uploads/item-master", "get", True),
-    ("boq_manager", "/api/historical", "get", True),
+    ("boq_manager", "/api/historical", "get", False),
+    ("boq_manager", "/api/knowledge/stats", "get", False),
+    ("admin", "/api/knowledge/stats", "get", True),
     ("boq_manager", "/api/historical/reprocess-all", "post", False),
     ("boq_manager", "/api/historical/retry-failed", "post", False),
     ("boq_manager", "/api/users", "get", False),

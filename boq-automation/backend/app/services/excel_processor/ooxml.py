@@ -24,6 +24,8 @@ ROW_RE = re.compile(r'<row r="(\d+)"([^>]*?)(?:/>|>(.*?)</row>)', re.S)
 CELL_RE = re.compile(r'<c r="([A-Z]+)(\d+)"([^>]*?)(?:/>|>(.*?)</c>)', re.S)
 SHARED_F_RE = re.compile(r'<f t="shared"([^>]*?)(?:/>|>(.*?)</f>)', re.S)
 PLAIN_F_RE = re.compile(r"<f>(.*?)</f>", re.S)
+SHEET_PROTECTION_RE = re.compile(r"<sheetProtection\b[^>]*?(?:/>|>.*?</sheetProtection>)", re.S)
+WORKBOOK_PROTECTION_RE = re.compile(r"<workbookProtection\b[^>]*?(?:/>|>.*?</workbookProtection>)", re.S)
 
 
 class OoxmlError(Exception):
@@ -52,6 +54,24 @@ class XlsxPackage:
                 target = targets[s.get(f"{{{RELS_NS}}}id")]
                 return target.lstrip("/") if target.startswith("/") else f"xl/{target}"
         raise OoxmlError(f"Worksheet not found: {sheet_name}")
+
+    def drop_protection(self) -> list[str]:
+        """Remove sheet and workbook protection (the lock, not the data) so the file can be edited.
+        Returns the parts that changed. Macros, validations and formatting are not touched."""
+        changed = []
+        for name in sorted(self.parts):
+            if name == "xl/workbook.xml":
+                pattern = WORKBOOK_PROTECTION_RE
+            elif name.startswith(("xl/worksheets/", "xl/chartsheets/")) and name.endswith(".xml"):
+                pattern = SHEET_PROTECTION_RE
+            else:
+                continue
+            text = self.parts[name].decode("utf-8")
+            new = pattern.sub("", text)
+            if new != text:
+                self.parts[name] = new.encode("utf-8")
+                changed.append(name)
+        return changed
 
     def drop_calc_chain(self) -> None:
         """Excel rebuilds calcChain silently; a stale one triggers the repair dialog."""

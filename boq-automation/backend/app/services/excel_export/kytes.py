@@ -28,6 +28,7 @@ import openpyxl
 from lxml import etree
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from app.core.config import get_settings
 from app.services.boq_parser.layout import norm_header
 from app.services.boq_parser.parser import CHILD_CLASSES, ParsedBoq, component_class, derive_parent, parse_boq
 from app.services.excel_processor.ooxml import (
@@ -40,7 +41,7 @@ warnings.filterwarnings("ignore", module="openpyxl")
 
 COMPONENT_FILL = "FFFFFF00"  # yellow, as on the components the regular export inserts
 PARENT_FILL = "FFF8CBAD"  # orange/peach: the Item Brief of every BOQ description (item), mapped or not
-SECTION_FILL = "FFA9D08E"  # green: the Item Brief of every section / heading (the "super parents")
+SECTION_FILL = "FF92D050"  # light green (Excel standard): the Item Brief of every section / heading (the "super parents")
 # Left empty on every row (the user's choice): the order of the rows carries the hierarchy, and Kytes
 # numbers the tree itself. The tree is still built here, for the order and the checks.
 BLANK_KEYS = ("unique_no", "parent_no", "internal_ref")
@@ -816,8 +817,11 @@ def write_workbook(tpl: Template, rows: list[KRow], destination: str | Path) -> 
     stylesheet.flush()
     pkg.drop_calc_chain()
     pkg.force_full_recalc()
+    # The Kytes template ships with password-protected sheets; carried over, the downloaded file
+    # could not be edited at all. The lock is removed (never the data), unless asked to keep it.
+    unprotected = pkg.drop_protection() if get_settings().kytes_unprotect else []
     pkg.save(destination)
-    return {"sales_bom_part": part, "highlighted_rows": highlighted, "yellow_styles": sorted(yellow),
+    return {"sales_bom_part": part, "unprotected_parts": unprotected, "highlighted_rows": highlighted, "yellow_styles": sorted(yellow),
             "orange_rows": parents_marked, "orange_styles": sorted(orange),
             "green_rows": sections_marked, "green_styles": sorted(green),
             "last_column": get_column_letter(last_col), "highlight_column": brief_col}
@@ -863,8 +867,9 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
             errors.append(msg)
 
     # The package: everything but the Sales BOM sheet and its bookkeeping is byte for byte the template's.
+    unprotected = set(written.get("unprotected_parts") or [])
     allowed = {written["sales_bom_part"], "xl/sharedStrings.xml", "xl/styles.xml", "xl/workbook.xml",
-               "[Content_Types].xml", "xl/_rels/workbook.xml.rels"}
+               "[Content_Types].xml", "xl/_rels/workbook.xml.rels"} | unprotected
     with zipfile.ZipFile(tpl.path) as a, zipfile.ZipFile(output) as b:
         na, nb = set(a.namelist()), set(b.namelist())
         lost = na - nb - {"xl/calcChain.xml"}
@@ -890,8 +895,16 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         after = b.read(written["sales_bom_part"]).decode("utf-8")
         for marker in ("<sheetProtection", "x14:dataValidation", "<dataValidation ", "<drawing ",
                        "<conditionalFormatting", "<autoFilter"):
+            if marker == "<sheetProtection" and get_settings().kytes_unprotect:
+                continue  # removed on purpose, so the file can be edited
             if marker in before and marker not in after:
                 err(f"Sales BOM lost its {marker.strip('< ')}")
+        if get_settings().kytes_unprotect:
+            still = [n for n in nb if n.startswith(("xl/worksheets/", "xl/chartsheets/")) and n.endswith(".xml")
+                     and b"<sheetProtection" in b.read(n)]
+            if still or b"<workbookProtection" in b.read("xl/workbook.xml"):
+                err(f"The export is still protected: {sorted(still) or 'workbook structure'}")
+        checks["editable"] = bool(get_settings().kytes_unprotect)
         checks["sales_bom_validations_kept"] = after.count("<x14:dataValidation ") + after.count("<dataValidation ")
     tpl_head, _ = read_back(tpl.path, tpl.header_row)
     head, got_rows = read_back(output, tpl.header_row)

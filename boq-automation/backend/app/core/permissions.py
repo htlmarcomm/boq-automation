@@ -26,7 +26,7 @@ PERMISSIONS: dict[str, str] = {
     "export:run": "Export mapped BOQs and download the results",
     "item_master:view": "Search the Item Master",
     "item_master:manage": "Upload a new Item Master",
-    "knowledge:view": "Browse historical BOQ knowledge",
+    "knowledge:view": "Browse historical BOQ knowledge (admin only; matching uses it for every user regardless)",
     "knowledge:manage": "Add, replace, reprocess and delete historical BOQs; scan folders",
 }
 
@@ -34,7 +34,7 @@ ROLES: dict[str, dict] = {
     "admin": {"label": "Admin", "permissions": sorted(PERMISSIONS)},
     "boq_manager": {"label": "BOQ Manager", "permissions": [
         "projects:assign", "projects:manage", "boq:upload", "mapping:run", "mapping:edit", "mapping:approve", "export:run",
-        "item_master:view", "knowledge:view",
+        "item_master:view",
     ]},
     "boq_user": {"label": "BOQ User", "permissions": [
         "boq:upload", "mapping:run", "mapping:edit", "export:run", "item_master:view",

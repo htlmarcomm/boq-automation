@@ -24,6 +24,8 @@ from functools import lru_cache
 from app.core.config import get_settings
 from app.services.item_master.normalize import canon
 
+from . import logic_doc
+
 log = logging.getLogger(__name__)
 
 
@@ -157,11 +159,23 @@ def _from_dict(d: dict, base: MappingRule | None = None) -> MappingRule:
     return rule
 
 
-@lru_cache(maxsize=4)
-def _load(raw: str) -> tuple[MappingRule, ...]:
+@lru_cache(maxsize=8)
+def _load(raw: str, doc_raw: str = "") -> tuple[MappingRule, ...]:
     rules = {r.id: r for r in DEFAULT_RULES}
     order = [r.id for r in DEFAULT_RULES]
+    # Rules the engineers' mapping logic document was translated into (logic_doc.py): added after the
+    # built-in ones, never replacing one. A rule that cannot be built is skipped, not the document.
+    for d in json.loads(doc_raw) if doc_raw else []:
+        try:
+            rule = _from_dict(d)
+        except (ValueError, TypeError, re.error) as e:
+            log.error("mapping logic rule %s skipped: %s", d.get("id") if isinstance(d, dict) else d, e)
+            continue
+        if rule.id.startswith("doc_") and rule.id not in rules:
+            order.append(rule.id)
+            rules[rule.id] = rule
     if raw.strip():
+        base_rules, base_order = dict(rules), list(order)
         try:
             entries = json.loads(raw)
             for d in entries if isinstance(entries, list) else []:
@@ -172,15 +186,14 @@ def _load(raw: str) -> tuple[MappingRule, ...]:
                     order.append(rule.id)
                 rules[rule.id] = rule
         except (ValueError, TypeError, re.error) as e:
-            # A malformed override never stops matching; the defaults apply and the log says why.
+            # A malformed override never stops matching; the rules before it apply and the log says why.
             log.error("MAPPING_RULES_JSON ignored: %s", e)
-            rules = {r.id: r for r in DEFAULT_RULES}
-            order = [r.id for r in DEFAULT_RULES]
+            rules, order = base_rules, base_order
     return tuple(rules[i] for i in order if rules[i].enabled and rules[i].trigger)
 
 
 def active_rules() -> tuple[MappingRule, ...]:
-    return _load(get_settings().mapping_rules_json)
+    return _load(get_settings().mapping_rules_json, logic_doc.compiled_json())
 
 
 def signature() -> tuple:
@@ -289,6 +302,12 @@ def work_rule(brief: str) -> str:
     """The id of the rule whose work (dismantling, lifting & shifting...) the record is, or ""."""
     text = canon(brief)
     return next((r.id for r in active_rules() if r.work and r.require and re.search(r.require, text)), "")
+
+
+def asks_for_work(rules: LineRules, brief_canon: str) -> bool:
+    """Whether a rule the line triggered stands for the work this record is. A rule written by the
+    engineers ("hauling means lifting and shifting") reaches the same records as the built-in one."""
+    return any(h.rule.work and h.rule.require and re.search(h.rule.require, brief_canon) for h in rules.hits)
 
 
 def is_work(brief: str) -> bool:

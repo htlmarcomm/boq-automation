@@ -104,7 +104,7 @@ export default function UploadPage() {
     <>
       <PageHeader eyebrow={project ? undefined : "Step 1"} title={project ? "Setup" : "Upload files"} subtitle="Your originals are never modified; the app works on copies."
         action={<button className="btn btn-primary" disabled={!ready} onClick={() => navigate(to("/mapping"))}>Continue to mapping <ArrowRight size={15} /></button>} />
-      <Guide id="upload">Upload the BOQ to map; it is matched against the one Item Master set in Settings. Completed, verified BOQs go to the <Link className="font-medium underline" to="/knowledge">knowledge base</Link> instead,
+      <Guide id="upload">Upload the BOQ to map; it is matched against the one Item Master set in Settings. Completed, verified BOQs go to the {can("knowledge:view") ? <Link className="font-medium underline" to="/knowledge">knowledge base</Link> : "knowledge base"} instead,
         where they guide future mappings.</Guide>
       <ErrorNote text={error} />
 

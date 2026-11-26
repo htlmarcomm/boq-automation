@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 
-log = logging.getLogger(__name__)
+from . import logic_doc
+
+log =logging.getLogger(__name__)
 
 SYSTEM = """You are a senior HVAC/MEP BOQ engineer at an Indian contractor. You map one BOQ sales line to components from a company Item Master, for import into a Kytes Sales BOM.
 
@@ -91,8 +93,22 @@ def _shared_client(api_key: str | None, timeout_s: int) -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=api_key, timeout=timeout_s, max_retries=1)
 
 
+def system_prompt() -> str:
+    """The instructions above plus the engineers' own mapping logic (mapping_logic.md), if any."""
+    return SYSTEM + logic_doc.prompt_section()
+
+
 def evaluate(payload: dict, client: anthropic.Anthropic | None = None) -> ClaudeLineResult:
     """One line, one call. Raises AIUnavailable so the engine can degrade to rule scoring."""
+    return _parse(system_prompt(), json.dumps(payload, ensure_ascii=False, indent=1), ClaudeLineResult, client)
+
+
+def complete(system: str, user: str, schema: type[BaseModel]):
+    """One structured call that is not a line evaluation (translating the mapping logic into rules)."""
+    return _parse(system, user, schema, None)
+
+
+def _parse(system: str, user: str, schema, client: anthropic.Anthropic | None):
     settings = get_settings()
     client = client or _shared_client(settings.anthropic_api_key, settings.ai_timeout_seconds)
     try:
@@ -104,9 +120,9 @@ def evaluate(payload: dict, client: anthropic.Anthropic | None = None) -> Claude
             cache_control={"type": "ephemeral"},
             thinking={"type": "adaptive"},
             output_config={"effort": settings.anthropic_effort},
-            system=SYSTEM,
-            messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=1)}],
-            output_format=ClaudeLineResult,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+            output_format=schema,
         )
     except anthropic.RateLimitError as e:
         raise AIUnavailable(f"Claude rate limited: {e}") from e

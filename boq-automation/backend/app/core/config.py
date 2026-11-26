@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("./data/storage")
     # Kytes BOQ Import template (.xlsm) used when none was uploaded on the Export page.
     kytes_template_path: str = ""
+    # The Kytes template's sheets are password protected. True (default): the exported file has the
+    # protection removed so it can be edited after download. False: the template's protection is kept.
+    kytes_unprotect: bool = True
 
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-opus-5-5"
@@ -62,6 +65,9 @@ class Settings(BaseSettings):
     excluded_terms: str = "Multikit"
     # JSON list replacing, disabling or adding business mapping rules (services/ai_matching/rules.py).
     mapping_rules_json: str = ""
+    # The plain-language mapping logic document the engineers edit (services/ai_matching/logic_doc.py).
+    # Empty = mapping_logic.md next to the backend folder.
+    mapping_logic_path: str = ""
     enabled_cost_sheet_types: str = "Highside Supply,Highside Installation,Lowside Supply,Lowside Installation"
     cors_origins: str = "http://localhost:5173"
 

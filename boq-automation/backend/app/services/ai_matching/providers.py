@@ -21,3 +21,15 @@ def evaluate(mode: str, payload: dict, client=None) -> ClaudeLineResult:
         raise AIUnavailable(f"The {_PACKAGES[mode]} package is not installed; "
                             "run: pip install -r requirements.txt") from e
     return module.evaluate(payload, client)
+
+
+def complete(mode: str, system: str, user: str, schema):
+    """One free-standing structured call (not a line evaluation): `schema` is a pydantic model."""
+    if mode not in _MODULES:
+        raise AIUnavailable(f"Unknown AI mode '{mode}'")
+    try:
+        module = importlib.import_module(f"{__package__}.{_MODULES[mode]}")
+    except ImportError as e:
+        raise AIUnavailable(f"The {_PACKAGES[mode]} package is not installed; "
+                            "run: pip install -r requirements.txt") from e
+    return module.complete(system, user, schema)

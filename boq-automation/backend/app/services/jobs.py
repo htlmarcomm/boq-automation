@@ -20,6 +20,7 @@ from app.services import projects
 from app.services.item_master import exclusions
 from app.services.item_master import store as item_master_store
 from app.services.ai_matching.engine import LineResult, MatchConfig, MatchingEngine, Selection
+from app.services.ai_matching import logic_doc
 from app.services.ai_matching import rules as mapping_rules
 from app.services.ai_matching.providers import AI_MODES
 from app.services import gaps as gap_causes
@@ -232,6 +233,11 @@ def boq_layout(boq, sheet: str) -> dict | None:
 
 def _engine(db, job: ProcessingHistory, ai_client=None, failure_limit: int = 0) -> MatchingEngine:
     cfg = job.config
+    # Translate the engineers' mapping logic document into search rules if it changed (one AI call,
+    # then cached). Before the indexes are built: the rules decide how records are filed.
+    warning = logic_doc.ensure_compiled(job.mode)
+    if warning:
+        log.warning("job %s: %s", job.id, warning)
     kb = knowledge.snapshot()
     return MatchingEngine(indexes_for(job.item_master_upload_id, kb), MatchConfig(
         selected_types=cfg["cost_sheet_types"], max_candidates=cfg["max_candidates"],

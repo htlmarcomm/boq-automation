@@ -133,7 +133,7 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         out.conflicts.append(f"Covers supply and installation together; this is the {item.activity} part only")
     elif item.combined and not c.combined:
         out.conflicts.append("Not a combined supply-and-installation record")
-    if c.work and c.work not in (item.rules.ids if item.rules else []):
+    if c.work and not (item.rules and mapping_rules.asks_for_work(item.rules, c.canon_brief)):
         # A dismantling or lifting & shifting record is that work, whatever else it names.
         out.conflicts.append(f"{c.work.replace('_', ' ').title()} work; the line does not ask for it")
     if item.rules:

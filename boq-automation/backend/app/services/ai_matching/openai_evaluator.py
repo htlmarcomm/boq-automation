@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 
-from .claude_evaluator import SYSTEM, AIUnavailable, ClaudeLineResult, ScopeCategory
+from .claude_evaluator import AIUnavailable, ClaudeLineResult, ScopeCategory, system_prompt
 
 
 # OpenAI strict structured output wants every field required (nullable instead of
@@ -53,15 +53,26 @@ def _shared_client(api_key: str | None, timeout_s: int) -> openai.OpenAI:
 
 def evaluate(payload: dict, client: openai.OpenAI | None = None) -> ClaudeLineResult:
     """One line, one call. Raises AIUnavailable so the engine can degrade to rule scoring."""
+    data = _parse(system_prompt(), json.dumps(payload, ensure_ascii=False, indent=1), _LineResult, client).model_dump()
+    for s in data["selections"]:
+        s["confidence"] = max(0, min(100, s["confidence"]))
+    return ClaudeLineResult.model_validate(data)
+
+
+def complete(system: str, user: str, schema: type[BaseModel]):
+    """One structured call that is not a line evaluation (translating the mapping logic into rules)."""
+    return _parse(system, user, schema, None)
+
+
+def _parse(system: str, user: str, schema, client: openai.OpenAI | None):
     settings = get_settings()
     client = client or _shared_client(settings.openai_api_key, settings.ai_timeout_seconds)
     try:
         completion = client.chat.completions.parse(
             model=settings.openai_model,
             max_completion_tokens=16000,
-            messages=[{"role": "system", "content": SYSTEM},
-                      {"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=1)}],
-            response_format=_LineResult,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            response_format=schema,
         )
     except openai.LengthFinishReasonError as e:
         raise AIUnavailable("OpenAI ran out of output tokens") from e
@@ -79,7 +90,4 @@ def evaluate(payload: dict, client: openai.OpenAI | None = None) -> ClaudeLineRe
         raise AIUnavailable("OpenAI declined this request")
     if message.parsed is None:
         raise AIUnavailable("OpenAI returned no usable result")
-    data = message.parsed.model_dump()
-    for s in data["selections"]:
-        s["confidence"] = max(0, min(100, s["confidence"]))
-    return ClaudeLineResult.model_validate(data)
+    return message.parsed

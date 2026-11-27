@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, Download } from "lucide-react";
+import { ArrowLeftRight, Download, Trash2 } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useFeedback } from "./feedback";
@@ -163,16 +163,33 @@ function Compare({ project, from, to, onBack }) {
   );
 }
 
-function VersionHistory({ project, onClose }) {
-  const { notify } = useFeedback();
+function VersionHistory({ project, onClose, onChanged }) {
+  const { notify, confirm } = useFeedback();
   const [versions, setVersions] = useState(null);
   const [history, setHistory] = useState([]);
   const [comparing, setComparing] = useState(null);
   const [error, setError] = useState(null);
-  useEffect(() => {
+  const [deleting, setDeleting] = useState(false);
+  const load = () => {
     api.versions(project.id).then(setVersions).catch((e) => setError(errorText(e)));
     api.projectHistory(project.id).then(setHistory).catch(() => setHistory([]));
-  }, [project.id]);
+  };
+  useEffect(load, [project.id]);
+  const manage = project.can_manage ?? project.permissions?.manage ?? false;
+  const canDeleteLatest = manage && !project.archived && project.status !== "processing" && versions?.length > 1;
+
+  async function deleteLatest(v) {
+    if (!await confirm({ title: `Delete version ${v.version}?`, action: "Delete version", danger: true,
+      text: `${v.filename} is deleted permanently, with its mapping runs, review decisions and exports. `
+        + `Version ${v.version - 1} becomes the current version again. This cannot be undone.` })) return;
+    setDeleting(true);
+    try {
+      const p = await api.deleteLatestVersion(project.id);
+      notify(`Version ${v.version} deleted`);
+      onChanged?.(p);
+      load();
+    } catch (e) { notify(errorText(e), "error"); } finally { setDeleting(false); }
+  }
 
   return (
     <Drawer title="Version history" subtitle={project.name} onClose={onClose}>
@@ -192,6 +209,9 @@ function VersionHistory({ project, onClose }) {
                     {v.version > 1 && <button className="btn btn-ghost btn-sm" onClick={() => setComparing({ from: v.version - 1, to: v.version })}><ArrowLeftRight size={14} /> Compare</button>}
                     <button className="btn btn-ghost btn-sm" onClick={() => api.downloadVersion(project.id, v.version, v.filename).catch((e) => notify(errorText(e), "error"))}>
                       <Download size={14} /> File</button>
+                    {canDeleteLatest && v.version === versions[0].version && (
+                      <button className="btn btn-ghost btn-sm text-danger" disabled={deleting} onClick={() => deleteLatest(v)}
+                        title="Delete this version if the wrong file was uploaded"><Trash2 size={14} /> Delete</button>)}
                   </div>
                 </div>
                 {v.changes && <div className="mt-3"><ChangeCounts counts={v.changes} /></div>}
@@ -230,7 +250,7 @@ function VersionHistory({ project, onClose }) {
 /* ---------- actions shared by the dashboard card and the workspace ---------- */
 
 /** The secondary actions of a project, as menu items plus the dialogs they open. */
-export function useProjectActions(project, onChanged, { withAccess = false } = {}) {
+export function useProjectActions(project, onChanged, { withAccess = false, onDeleted } = {}) {
   const { can } = useAuth();
   const { notify, confirm } = useFeedback();
   const [open, setOpen] = useState(null);
@@ -243,9 +263,22 @@ export function useProjectActions(project, onChanged, { withAccess = false } = {
     try { const p = await fn(); notify(done); onChanged?.(p); } catch (e) { notify(errorText(e), "error"); }
   }
 
+  const remove = { label: "Delete project", danger: true, hidden: !manage || running, onClick: async () => {
+    if (!await confirm({ title: `Delete ${project.name}?`, action: "Delete permanently", danger: true,
+      text: "Use this when the BOQ was uploaded by mistake. Every version of the workbook, its mapping runs, "
+        + "review decisions and exports are deleted, and its approvals stop guiding future mappings. "
+        + "This cannot be undone. To keep it but hide it, archive it instead." })) return;
+    try {
+      await api.deleteProject(project.id);
+      notify(`${project.name} deleted`);
+      (onDeleted ?? onChanged)?.();
+    } catch (e) { notify(errorText(e), "error"); }
+  } };
+
   const items = project.archived ? [
     { label: "Restore project", hidden: !manage, onClick: () => run(() => api.restoreProject(project.id), `${project.name} restored`) },
     { label: "View version history", onClick: () => setOpen("history") },
+    remove,
   ] : [
     paused
       ? { label: "Resume", onClick: () => run(() => api.resumeProject(project.id), `${project.name} resumed`) }
@@ -260,6 +293,7 @@ export function useProjectActions(project, onChanged, { withAccess = false } = {
         text: "It disappears from your project list. Nothing is deleted; you can restore it from the Archived filter." }))
         run(() => api.archiveProject(project.id), `${project.name} archived`);
     } },
+    remove,
   ];
 
   const close = () => setOpen(null);
@@ -267,7 +301,7 @@ export function useProjectActions(project, onChanged, { withAccess = false } = {
     <>
       {open === "rename" && <RenameModal project={project} onClose={close} onDone={(p) => { close(); notify("Project renamed"); onChanged?.(p); }} />}
       {open === "revise" && <ReviseModal project={project} onClose={close} onDone={(p) => { close(); onChanged?.(p); }} />}
-      {open === "history" && <VersionHistory project={project} onClose={close} />}
+      {open === "history" && <VersionHistory project={project} onClose={close} onChanged={onChanged} />}
       {open === "access" && <ProjectAccess project={project} onClose={close} />}
     </>
   );

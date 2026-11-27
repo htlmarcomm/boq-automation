@@ -263,7 +263,7 @@ def test_creating_users_requires_admin():
     body = {"username": "sneaky", "full_name": "Sneaky", "email": "sneaky@example.com", "role": "admin",
             "password": "Sneaky-pass-2026"}
     assert new_client().post("/api/users", json=body).status_code == 401
-    for role in ("boq_user", "boq_manager"):
+    for role in ("boq_user",):
         c = signed_in(new_client(), f"not-admin-{role}", role)
         assert c.post("/api/users", json=body).status_code == 403
         assert c.get("/api/users").status_code == 403
@@ -306,7 +306,7 @@ def test_role_change_applies_immediately():
     assert c.get("/api/users/directory").status_code == 403
     admin = signed_in(new_client())
     uid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "promo")
-    admin.patch(f"/api/users/{uid}", json={"role": "boq_manager"})
+    admin.patch(f"/api/users/{uid}", json={"role": "admin"})
     assert c.get("/api/users/directory").status_code == 200
     admin.patch(f"/api/users/{uid}", json={"role": "boq_user"})
 
@@ -357,13 +357,10 @@ def test_health_stays_public():
     ("boq_user", "/api/historical/reprocess-all", "post", False),
     ("boq_user", "/api/users/directory", "get", False),
     ("boq_user", "/api/uploads/item-master", "get", True),
-    ("boq_manager", "/api/historical", "get", False),
-    ("boq_manager", "/api/knowledge/stats", "get", False),
     ("admin", "/api/knowledge/stats", "get", True),
-    ("boq_manager", "/api/historical/reprocess-all", "post", False),
-    ("boq_manager", "/api/historical/retry-failed", "post", False),
-    ("boq_manager", "/api/users", "get", False),
-    ("boq_manager", "/api/users/directory", "get", True),
+    ("boq_user", "/api/historical/retry-failed", "post", False),
+    ("boq_user", "/api/users", "get", False),
+    ("boq_manager", "/api/uploads/item-master", "get", False),  # removed role: no access at all
     ("admin", "/api/historical/retry-failed", "post", True),
     ("admin", "/api/users", "get", True),
 ])
@@ -377,7 +374,7 @@ def test_role_permissions(role, path, method, allowed):
 
 def test_item_master_upload_is_admin_only(sample_master):
     files = {"file": ("m.xlsx", sample_master.read_bytes())}
-    for role in ("boq_user", "boq_manager"):
+    for role in ("boq_user",):
         assert signed_in(new_client(), f"im-{role}", role).post("/api/uploads/item-master", files=files).status_code == 403
 
 
@@ -429,12 +426,10 @@ def test_owner_can_work_on_own_project(project):
     assert owner.post(f"/api/descriptions/{project['desc']}/flag", json={"flagged": True, "note": "x"}).status_code == 200
     r = owner.get(f"/api/exports/{project['export']}/download/mapping")
     assert r.status_code == 200 and r.content.startswith(b"PK")
-    # A BOQ User may edit but not approve.
-    assert owner.post(f"/api/mappings/{project['mapping']}/approve").status_code == 403
-    assert owner.post(f"/api/descriptions/{project['desc']}/approve-all").status_code == 403
+    # Approving by a BOQ User: see test_user_approves_on_assigned_project.
 
 
-@pytest.mark.parametrize("who,role", [("stranger", "boq_user"), ("other-mgr", "boq_manager")])
+@pytest.mark.parametrize("who,role", [("stranger", "boq_user")])
 def test_other_users_cannot_reach_project_by_changing_ids(project, who, role):
     c = signed_in(new_client(), who, role)
     p = project
@@ -454,10 +449,10 @@ def test_other_users_cannot_reach_project_by_changing_ids(project, who, role):
         ("post", f"/api/descriptions/{p['desc']}/regenerate", None),
         ("get", f"/api/exports/{p['export']}/download/boq", None),
         ("get", f"/api/projects/{p['project']}/members", None),
+        ("post", f"/api/mappings/{p['mapping']}/approve", None),
+        ("post", f"/api/descriptions/{p['desc']}/approve-all", None),
+        ("delete", f"/api/projects/{p['project']}", None),
     ]
-    if role == "boq_manager":
-        attempts += [("post", f"/api/mappings/{p['mapping']}/approve", None),
-                     ("post", f"/api/descriptions/{p['desc']}/approve-all", None)]
     for method, path, body in attempts:
         r = getattr(c, method)(path, json=body) if body is not None else getattr(c, method)(path)
         assert r.status_code == 404, (path, r.status_code, r.text)
@@ -488,10 +483,10 @@ def test_admin_sees_all_and_assignment_grants_access(project):
     assert helper.get(f"/api/jobs/{project['job']}").status_code == 404
 
 
-def test_manager_approves_on_assigned_project(project):
+def test_user_approves_on_assigned_project(project):
     admin = signed_in(new_client(), "iso-admin", "admin")
-    mgr = signed_in(new_client(), "assigned-mgr", "boq_manager")
-    mid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "assigned-mgr")
+    mgr = signed_in(new_client(), "assigned-user", "boq_user")
+    mid = next(u["id"] for u in admin.get("/api/users").json() if u["username"] == "assigned-user")
     admin.post(f"/api/projects/{project['project']}/members", json={"user_id": mid})
     r = mgr.post(f"/api/mappings/{project['mapping']}/approve")
     assert r.status_code == 200 and r.json()["status"] == "approved"
@@ -515,3 +510,16 @@ def test_download_refuses_paths_outside_storage(project, tmp_path):
         with SessionLocal() as db:
             db.get(ExportRecord, project["export"]).unmatched_report_path = original
             db.commit()
+
+
+def test_removed_manager_role_becomes_user():
+    """The BOQ Manager role was removed: an existing manager account becomes a BOQ User on startup."""
+    from sqlalchemy import select
+    from app.database.session import SessionLocal, ensure_schema
+    from app.models.tables import User
+    make_user("old-manager", "boq_manager")
+    ensure_schema()
+    with SessionLocal() as db:
+        assert db.scalar(select(User.role).where(User.name == "old-manager")) == "boq_user"
+    roles = signed_in(new_client()).get("/api/roles").json()["roles"]
+    assert [r["id"] for r in roles] == ["admin", "boq_user"]

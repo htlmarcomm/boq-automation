@@ -8,14 +8,11 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 
-import shutil
+from sqlalchemy import case, func, select
 
-from sqlalchemy import case, delete, func, select
-
-from app.core.config import get_settings
 from app.models.tables import (
-    BOQDescription, BOQProject, BOQUpload, ComponentMapping, ExportRecord, KnowledgeParent, KytesExport,
-    MappingApproval, ProcessingHistory, ProjectAssignment, ProjectMember, ProjectStatusHistory, now,
+    BOQDescription, BOQProject, BOQUpload, ComponentMapping, ExportRecord, MappingApproval, ProcessingHistory,
+    ProjectAssignment, ProjectMember, ProjectStatusHistory, now,
 )
 from app.services.ai_matching.requirements import precedent_key
 
@@ -135,97 +132,6 @@ def create(db, name: str, client: str, user_id: int | None) -> BOQProject:
     db.flush()
     db.add(ProjectStatusHistory(project_id=p.id, from_status="", to_status="draft", user_id=user_id, note="Created"))
     return p
-
-
-class CannotDelete(Exception):
-    """A BOQ cannot be deleted right now (a mapping run of it is still going)."""
-
-
-def _purge_uploads(db, uploads: list[BOQUpload]) -> list[Path]:
-    """Delete uploads with every run of them and everything those runs produced: lines,
-    components, review history, exports and the approvals learnt from them. Returns the
-    folders and files to remove from disk once the deletion is committed. The caller commits."""
-    from app.services import jobs  # jobs imports this module
-    upload_ids = [u.id for u in uploads]
-    if not upload_ids:
-        return []
-    runs = db.scalars(select(ProcessingHistory).where(ProcessingHistory.boq_upload_id.in_(upload_ids))).all()
-    if any(r.status in ACTIVE_JOB or jobs.busy(r.id) for r in runs):
-        raise CannotDelete("Mapping is running on this BOQ. Pause it and wait for it to stop, then delete it.")
-    run_ids = [r.id for r in runs]
-    storage = get_settings().storage_dir
-    paths: list[Path] = [Path(u.stored_path).parent for u in uploads if u.stored_path]
-    if run_ids:
-        for e in db.scalars(select(ExportRecord).where(ExportRecord.job_id.in_(run_ids))):
-            paths.append(storage / "exports" / str(e.id))
-        for k in db.scalars(select(KytesExport).where(KytesExport.job_id.in_(run_ids))):
-            paths.append(storage / "kytes_exports" / str(k.id))
-        desc_ids = select(BOQDescription.id).where(BOQDescription.job_id.in_(run_ids))
-        # Approvals of these lines stop teaching the matcher (feedback records are keyed by line).
-        feedback = db.scalars(select(KnowledgeParent).where(KnowledgeParent.source == "feedback",
-                                                            KnowledgeParent.job_id.in_(run_ids))).all()
-        for kp in feedback:
-            db.delete(kp)  # with its components
-        db.execute(delete(KytesExport).where(KytesExport.job_id.in_(run_ids)))
-        db.execute(delete(ExportRecord).where(ExportRecord.job_id.in_(run_ids)))
-        db.execute(delete(MappingApproval).where(MappingApproval.job_id.in_(run_ids)))
-        db.execute(delete(ComponentMapping).where(ComponentMapping.description_id.in_(desc_ids)))
-        db.execute(delete(BOQDescription).where(BOQDescription.job_id.in_(run_ids)))
-        db.execute(delete(ProcessingHistory).where(ProcessingHistory.id.in_(run_ids)))
-    db.execute(delete(ProjectMember).where(ProjectMember.boq_upload_id.in_(upload_ids)))
-    db.execute(delete(BOQUpload).where(BOQUpload.id.in_(upload_ids)))
-    return paths
-
-
-def after_delete(paths: list[Path]) -> None:
-    """Once a deletion is committed: forget the approvals it removed and remove its stored
-    folders, only ever inside the application's own storage."""
-    from app.services.knowledge.service import cache
-    cache.bump()
-    root = get_settings().storage_dir.resolve()
-    for path in paths:
-        try:
-            target = path.resolve()
-            target.relative_to(root)
-        except (OSError, ValueError):
-            continue
-        if target != root and target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
-
-
-def delete_project(db, p: BOQProject) -> list[Path]:
-    """Delete a project and all of it: every workbook version, run, review decision and export.
-    Returns the stored folders to remove after commit. The caller commits."""
-    uploads = db.scalars(select(BOQUpload).where(BOQUpload.project_id == p.id)).all()
-    paths = _purge_uploads(db, list(uploads))
-    db.execute(delete(ProjectAssignment).where(ProjectAssignment.project_id == p.id))
-    db.execute(delete(ProjectStatusHistory).where(ProjectStatusHistory.project_id == p.id))
-    db.delete(p)
-    db.flush()
-    return paths
-
-
-def delete_latest_version(db, p: BOQProject, user_id: int | None) -> list[Path]:
-    """Delete a project's newest workbook version (say, the wrong file was uploaded as a revision)
-    with its runs. The previous version becomes current again, with its latest run.
-    Returns the stored folders to remove after commit. The caller commits."""
-    rows = db.scalars(select(BOQUpload).where(BOQUpload.project_id == p.id)
-                      .order_by(BOQUpload.version.desc())).all()
-    if len(rows) < 2:
-        raise CannotDelete("This is the project's only version. Delete the whole project instead.")
-    latest, previous = rows[0], rows[1]
-    label = f"Version {latest.version} deleted: {latest.filename}"
-    paths = _purge_uploads(db, [latest])
-    last_run = db.scalar(select(ProcessingHistory).where(ProcessingHistory.boq_upload_id == previous.id)
-                         .order_by(ProcessingHistory.id.desc()).limit(1))
-    p.current_upload_id = previous.id
-    p.current_job_id = last_run.id if last_run else None
-    db.flush()
-    before = p.status
-    sync(db, p, user_id, label)
-    if p.status == before:  # sync only records a change of status; the deletion is always recorded
-        record(db, p, user_id, label)
-    return paths
 
 
 def attach_upload(db, p: BOQProject, upload: BOQUpload, user_id: int | None) -> None:

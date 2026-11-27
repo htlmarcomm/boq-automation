@@ -48,7 +48,8 @@ function UserForm({ initial, roles, onClose, onSaved }) {
 
 const ROLE_HINT = {
   admin: "Everything, including users, Item Master uploads, the knowledge base and every project.",
-  boq_user: "Works on own and assigned projects: uploads, runs, edits and approves mappings, exports.",
+  boq_manager: "Creates and runs BOQ projects, approves mappings, exports, assigns people to projects.",
+  boq_user: "Works on own and assigned projects: uploads, runs, edits mappings, exports. Cannot approve.",
 };
 
 function ResetPassword({ user, onClose, onDone }) {

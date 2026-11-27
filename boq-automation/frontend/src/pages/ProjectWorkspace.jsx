@@ -26,9 +26,7 @@ export function nextStep(p) {
 function Header() {
   const { project: p, refresh, setProject } = useProject();
   const { notify } = useFeedback();
-  const navigate = useNavigate();
-  const { items, dialogs } = useProjectActions(p, (x) => (x?.id ? setProject(x) : refresh()),
-    { withAccess: true, onDeleted: () => navigate("/", { replace: true }) });
+  const { items, dialogs } = useProjectActions(p, (x) => (x?.id ? setProject(x) : refresh()), { withAccess: true });
   const [busy, setBusy] = useState(false);
   const paused = p.status === "paused";
   const pausing = p.current_job?.status === "pausing";

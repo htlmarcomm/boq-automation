@@ -98,7 +98,7 @@ def detail(db: Session, user: User, p: BOQProject) -> dict:
 
 def _manageable(user: User, p: BOQProject) -> None:
     if not can_manage_project(user, p):
-        raise HTTPException(403, "Only the project's creator or an admin can do this")
+        raise HTTPException(403, "Only the project's creator or a manager can do this")
 
 
 def _editable(p: BOQProject) -> None:
@@ -202,40 +202,6 @@ def restore(pid: int, db: Session = Depends(get_db), user: User = Depends(curren
         projects.record(db, p, user.id, "Restored from the archive")
         p.updated_at = now()
         db.commit()
-    return detail(db, user, p)
-
-
-@router.delete("/{pid}")
-def delete_project(pid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    """Permanently delete a project uploaded by mistake: every workbook version, mapping run,
-    review decision and export, and the approvals the matcher learnt from it. Cannot be undone."""
-    p = project_for(db, user, pid)
-    _manageable(user, p)
-    name = p.name
-    try:
-        paths = projects.delete_project(db, p)
-    except projects.CannotDelete as e:
-        raise HTTPException(409, str(e))
-    db.commit()
-    projects.after_delete(paths)
-    log.info("Project %s (%s) deleted by user %s", pid, name, user.id)
-    return {"ok": True}
-
-
-@router.delete("/{pid}/versions/latest")
-def delete_latest_version(pid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    """Delete the newest workbook version (a wrong file uploaded as a revision) with its runs.
-    The previous version becomes current again."""
-    p = project_for(db, user, pid)
-    _manageable(user, p)
-    if p.archived_at is not None:
-        raise HTTPException(409, "This project is archived. Restore it first.")
-    try:
-        paths = projects.delete_latest_version(db, p, user.id)
-    except projects.CannotDelete as e:
-        raise HTTPException(409, str(e))
-    db.commit()
-    projects.after_delete(paths)
     return detail(db, user, p)
 
 

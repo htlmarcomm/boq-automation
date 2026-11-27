@@ -7,4 +7,3 @@ dist/
 backend/data/
 *.db
 .pytest_cache/
-deploy/data/

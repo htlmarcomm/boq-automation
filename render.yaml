@@ -1,0 +1,50 @@
+# Render Blueprint for the HTL BOQ Automation backend (FastAPI).
+# The frontend is deployed separately on Vercel (boq-automation/frontend, see vercel.json there).
+# Step-by-step instructions: boq-automation/DEPLOYMENT.md
+services:
+  - type: web
+    name: htl-boq-backend
+    runtime: python
+    # A persistent disk needs a paid instance. Starter = 512 MB RAM; if the logs show
+    # "Out of memory" while mapping or loading the Item Master, switch to Standard (2 GB).
+    plan: starter
+    region: singapore
+    rootDir: boq-automation/backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: bash render-start.sh
+    healthCheckPath: /health
+    # Exactly one instance: the mapping job queue and the disk belong to one process.
+    numInstances: 1
+    autoDeploy: true
+    # The database (boq.db) and every stored file (uploads, Item Master, exports) live here and
+    # survive deploys and restarts. Mounted where the code expects ./data, as on the PC.
+    disk:
+      name: boq-data
+      mountPath: /opt/render/project/src/boq-automation/backend/data
+      sizeGB: 5
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.1"
+      # The Vercel site address, e.g. https://htl-boq.vercel.app (no trailing slash).
+      # Comma-separate several. Only these sites may call the API from a browser.
+      - key: CORS_ORIGINS
+        sync: false
+      # The site is HTTPS-only, so the sign-in cookie is marked Secure.
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      # Signs sign-in tokens. Generated once by Render; never shown to the browser.
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      # AI provider. Same as backend/.env on the PC. Keys are entered in the Render dashboard only.
+      - key: AI_MODE
+        value: auto
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: EMBEDDING_BACKEND
+        value: lsa
+      - key: ENABLED_COST_SHEET_TYPES
+        value: Highside Supply,Highside Installation,Lowside Supply,Lowside Installation

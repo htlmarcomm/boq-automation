@@ -2,6 +2,27 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "deploy-api-check",
+      "runtimeExecutable": "C:\\Users\\EIS\\OneDrive\\Desktop\\BOQ Component Mapping\\boq-automation\\backend\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--port", "8021", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"],
+      "port": 8021, "autoPort": false,
+      "cwd": "boq-automation/backend",
+      "env": {
+        "DATABASE_URL": "sqlite:///C:/Users/EIS/AppData/Local/Temp/claude/e65738a4962ef093/baba8aa6-1fbb-4484-946a-81cee58090bd/scratchpad/deploycheck/check.db",
+        "STORAGE_DIR": "C:/Users/EIS/AppData/Local/Temp/claude/e65738a4962ef093/baba8aa6-1fbb-4484-946a-81cee58090bd/scratchpad/deploycheck/storage",
+        "AI_MODE": "mock",
+        "CORS_ORIGINS": "http://localhost:4173",
+        "BOQ_ENV_FILE": "C:/Users/EIS/AppData/Local/Temp/claude/e65738a4962ef093/baba8aa6-1fbb-4484-946a-81cee58090bd/scratchpad/deploycheck/none.env"
+      }
+    },
+    {
+      "name": "deploy-web-check",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "boq-automation/frontend", "run", "preview", "--", "--port", "4173", "--strictPort"],
+      "port": 4173, "autoPort": false,
+      "env": { "VITE_API_PROXY": "http://127.0.0.1:8021" }
+    },
+    {
       "name": "api-check",
       "runtimeExecutable": "C:\\Users\\EIS\\OneDrive\\Desktop\\BOQ Component Mapping\\boq-automation\\backend\\.venv\\Scripts\\python.exe",
       "runtimeArgs": [

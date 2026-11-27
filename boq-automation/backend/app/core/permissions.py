@@ -32,12 +32,9 @@ PERMISSIONS: dict[str, str] = {
 
 ROLES: dict[str, dict] = {
     "admin": {"label": "Admin", "permissions": sorted(PERMISSIONS)},
-    "boq_manager": {"label": "BOQ Manager", "permissions": [
-        "projects:assign", "projects:manage", "boq:upload", "mapping:run", "mapping:edit", "mapping:approve", "export:run",
-        "item_master:view",
-    ]},
+    # Two roles only (the BOQ Manager role was removed on 2026-11-27; its users became BOQ Users).
     "boq_user": {"label": "BOQ User", "permissions": [
-        "boq:upload", "mapping:run", "mapping:edit", "export:run", "item_master:view",
+        "boq:upload", "mapping:run", "mapping:edit", "mapping:approve", "export:run", "item_master:view",
     ]},
 }
 

@@ -82,4 +82,6 @@ MIGRATIONS = (
     # At most one active run per project: the database itself refuses a duplicate.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_processing_history_active ON processing_history (project_id) "
     "WHERE status IN ('queued', 'running', 'pausing')",
+    # Roles (2026-11-27): the BOQ Manager role was removed; its users become BOQ Users.
+    "UPDATE users SET role = 'boq_user' WHERE role = 'boq_manager'",
 )

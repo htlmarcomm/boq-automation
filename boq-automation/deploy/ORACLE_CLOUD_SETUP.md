@@ -90,7 +90,7 @@ Reconnect with the same `ssh` command. Docker can now be used without `sudo`.
 
 ```bash
 git clone https://github.com/nishishah01/boq_automation.git
-cd boq_automation/deploy
+cd boq_automation/boq-automation/deploy
 ```
 
 If the repository is private, GitHub will ask for a username and password. For the password, enter a **personal access token**, not your GitHub password. Create one at GitHub → *Settings → Developer settings → Personal access tokens → Fine-grained*, with read-only *Contents* access to this repository.
@@ -103,13 +103,13 @@ The company data isn't in git. It's in `backend\data` on the PC that runs the we
 2. **PowerShell**, from the `boq-automation` folder:
 
 ```powershell
-scp -i "$env:USERPROFILE\.ssh\boq-oracle.key" -r backend\data ubuntu@<SERVER-IP>:~/boq_automation/deploy/
+scp -i "$env:USERPROFILE\.ssh\boq-oracle.key" -r backend\data ubuntu@<SERVER-IP>:~/boq_automation/boq-automation/deploy/
 ```
 
 3. **server**: give the folder to the container's user (uid 1000):
 
 ```bash
-cd ~/boq_automation/deploy
+cd ~/boq_automation/boq-automation/deploy
 sudo chown -R 1000:1000 data
 ```
 
@@ -157,7 +157,7 @@ If you copied the data in step 7, the existing accounts work as before.
 
 ## Everyday operations
 
-| Task | server command (from `~/boq_automation/deploy`) |
+| Task | server command (from `~/boq_automation/boq-automation/deploy`) |
 |---|---|
 | Deploy new code | `git pull && docker compose up -d --build` |
 | Restart | `docker compose restart app` |
@@ -174,7 +174,7 @@ The database and files exist only on this server. Set up a nightly copy that kee
 **server**: run `crontab -e` and add this line:
 
 ```
-30 2 * * * cd ~/boq_automation/deploy && mkdir -p ~/backups && sqlite3 data/boq.db ".backup '/home/ubuntu/backups/boq-$(date +\%F).db'" && tar czf ~/backups/storage-$(date +\%F).tgz -C data storage && find ~/backups -mtime +14 -delete
+30 2 * * * cd ~/boq_automation/boq-automation/deploy && mkdir -p ~/backups && sqlite3 data/boq.db ".backup '/home/ubuntu/backups/boq-$(date +\%F).db'" && tar czf ~/backups/storage-$(date +\%F).tgz -C data storage && find ~/backups -mtime +14 -delete
 ```
 
 To download a backup to your PC from **PowerShell**:

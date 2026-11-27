@@ -451,6 +451,7 @@ def test_other_users_cannot_reach_project_by_changing_ids(project, who, role):
         ("get", f"/api/projects/{p['project']}/members", None),
         ("post", f"/api/mappings/{p['mapping']}/approve", None),
         ("post", f"/api/descriptions/{p['desc']}/approve-all", None),
+        ("delete", f"/api/projects/{p['project']}", None),
     ]
     for method, path, body in attempts:
         r = getattr(c, method)(path, json=body) if body is not None else getattr(c, method)(path)

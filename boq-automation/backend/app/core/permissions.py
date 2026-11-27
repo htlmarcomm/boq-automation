@@ -18,7 +18,7 @@ PERMISSIONS: dict[str, str] = {
     "settings:manage": "View and manage system settings",
     "projects:view_all": "Open every BOQ project, not only own or assigned ones",
     "projects:assign": "Assign people to BOQ projects they can open",
-    "projects:manage": "Rename and archive BOQ projects they can open (creators can always do this)",
+    "projects:manage": "Rename, archive and delete BOQ projects they can open (creators can always do this)",
     "boq:upload": "Upload BOQ workbooks and confirm their columns",
     "mapping:run": "Run component mapping on a BOQ",
     "mapping:edit": "Review and edit component mappings (add, replace, remove, flag)",

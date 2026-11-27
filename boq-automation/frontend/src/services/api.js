@@ -5,12 +5,7 @@ import axios from "axios";
  * page scripts cannot steal a long-lived credential. The refresh token is an httpOnly cookie
  * the browser sends only to /api/auth; on a 401 the client refreshes once and retries.
  */
-// Deployed (Vercel + Render): VITE_API_URL is the backend's address, so uploads and downloads go
-// straight to it. Sign-in/refresh/logout stay on this site's own /api/auth, which vercel.json
-// forwards to the backend, so the refresh cookie is first-party in every browser. Locally
-// VITE_API_URL is unset and everything uses /api (the Vite proxy or the backend itself).
-const API_ORIGIN = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
-const http = axios.create({ baseURL: `${API_ORIGIN}/api`, withCredentials: true });
+const http = axios.create({ baseURL: "/api", withCredentials: true });
 const authHttp = axios.create({ baseURL: "/api/auth", withCredentials: true });
 
 let accessToken = null;

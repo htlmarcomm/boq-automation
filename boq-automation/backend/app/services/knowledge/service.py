@@ -543,7 +543,9 @@ def _owned(path: Path) -> bool:
 
 
 def _shared(db, path: Path, except_id: int) -> bool:
-    return bool(db.scalar(select(func.count(HistoricalBOQ.id)).where(HistoricalBOQ.stored_path == str(path),
+    # Rows written on Windows store backslashes; match either spelling of the same location.
+    spellings = {str(path), str(path).replace("/", "\\")}
+    return bool(db.scalar(select(func.count(HistoricalBOQ.id)).where(HistoricalBOQ.stored_path.in_(spellings),
                                                                      HistoricalBOQ.id != except_id)))
 
 

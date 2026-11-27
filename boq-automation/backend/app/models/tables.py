@@ -1,13 +1,29 @@
+import os
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from app.database.session import Base
 
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class StoredPath(TypeDecorator):
+    r"""A file location inside our storage folder. Paths written on Windows are stored with
+    backslashes (data\storage\uploads\...); on Linux they are read back with forward slashes, so a
+    database copied from a Windows PC to a Linux server keeps finding its files. The stored text
+    itself is never rewritten."""
+    impl = Text
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        if value and os.sep == "/" and "\\" in value:
+            return value.replace("\\", "/")
+        return value
 
 
 class User(Base):
@@ -121,7 +137,7 @@ class BOQUpload(Base):
     __tablename__ = "boq_uploads"
     id: Mapped[int] = mapped_column(primary_key=True)
     filename: Mapped[str] = mapped_column(String(300))
-    stored_path: Mapped[str] = mapped_column(Text)
+    stored_path: Mapped[str] = mapped_column(StoredPath)
     size_bytes: Mapped[int] = mapped_column(Integer)
     selected_sheet: Mapped[str] = mapped_column(String(120))
     sheets: Mapped[list] = mapped_column(JSON, default=list)
@@ -139,7 +155,7 @@ class ItemMasterUpload(Base):
     __tablename__ = "item_master_uploads"
     id: Mapped[int] = mapped_column(primary_key=True)
     filename: Mapped[str] = mapped_column(String(300))
-    stored_path: Mapped[str] = mapped_column(Text)
+    stored_path: Mapped[str] = mapped_column(StoredPath)
     size_bytes: Mapped[int] = mapped_column(Integer)
     record_count: Mapped[int] = mapped_column(Integer, default=0)
     quality: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -277,9 +293,9 @@ class ExportRecord(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("processing_history.id", ondelete="CASCADE"))
     status: Mapped[str] = mapped_column(String(20))  # verified failed
-    boq_path: Mapped[str | None] = mapped_column(Text)
-    mapping_report_path: Mapped[str | None] = mapped_column(Text)
-    unmatched_report_path: Mapped[str | None] = mapped_column(Text)
+    boq_path: Mapped[str | None] = mapped_column(StoredPath)
+    mapping_report_path: Mapped[str | None] = mapped_column(StoredPath)
+    unmatched_report_path: Mapped[str | None] = mapped_column(StoredPath)
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     verification: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -293,7 +309,7 @@ class KytesExport(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("processing_history.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(20))  # verified failed
-    path: Mapped[str | None] = mapped_column(Text)
+    path: Mapped[str | None] = mapped_column(StoredPath)
     template_name: Mapped[str] = mapped_column(String(300), default="")
     template_sha256: Mapped[str] = mapped_column(String(64), default="")
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -338,7 +354,7 @@ class HistoricalBOQ(Base):
     __tablename__ = "historical_boqs"
     id: Mapped[int] = mapped_column(primary_key=True)
     filename: Mapped[str] = mapped_column(String(300))
-    stored_path: Mapped[str] = mapped_column(Text)  # read-only copy the extraction works from
+    stored_path: Mapped[str] = mapped_column(StoredPath)  # read-only copy the extraction works from
     size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     fingerprint: Mapped[str] = mapped_column(String(64), default="", index=True)  # of the extracted mappings

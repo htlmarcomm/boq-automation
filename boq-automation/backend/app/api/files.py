@@ -1,5 +1,5 @@
 """Reading uploaded workbooks safely, and storing a BOQ workbook as an immutable version."""
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import HTTPException, UploadFile
 
@@ -10,7 +10,9 @@ from app.services.excel_processor.workbook import WorkbookError, inspect_boq
 
 
 async def read_excel(file: UploadFile, allowed: tuple[str, ...]) -> tuple[bytes, str]:
-    name = Path(file.filename or "").name
+    # PureWindowsPath strips both / and \ folders, so a name can never carry a backslash into a
+    # stored path (StoredPath reads backslashes as folder separators on Linux).
+    name = PureWindowsPath(file.filename or "").name
     if not name.lower().endswith(allowed):
         raise HTTPException(400, f"Expected {' or '.join(allowed)}, got '{name}'")
     limit = get_settings().max_upload_mb * 1024 * 1024

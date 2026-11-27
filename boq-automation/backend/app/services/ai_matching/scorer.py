@@ -49,6 +49,7 @@ class Scored:
     precedent: int = 0  # +1 approved before for this exact line, -1 marked wrong before
     history: object = None  # knowledge.index.ItemEvidence when verified BOQs used this item for similar lines
     identity_exact: bool = False  # the record's own words are exactly what the line names
+    coverage: float = 0.0  # share of the words naming the line's item that the record also names
     functional: str = ""  # the work (business rule) the record was verified to represent
 
     @property
@@ -342,7 +343,10 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
             points += 3
         # The last word of "indoor machine bracket" is the thing; "installation of indoor unit" shares a
         # modifier with it but is not a bracket.
-        if len(head) >= 2 and not model_hit and not out.functional:
+        # A labour record that names only words of the line's item ("INSTALLATION OF BACNET" for a
+        # BACnet router) adds nothing the line lacks: it is not a different item that shares a word.
+        part_of_item = (c.install_like or c.work) and own <= set(head)
+        if len(head) >= 2 and not model_hit and not out.functional and not (part_of_item and head[-1] not in own):
             if head[-1] in own:
                 points += 6
             else:
@@ -353,6 +357,7 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
             points -= 8
         named = sorted(own & set(head))
         out.identity_exact = own == set(head)
+        out.coverage = head_cov
         if named:
             out.reasons.append("Names " + ", ".join(w.title() for w in named[:5]))
         elif not model_hit and not out.functional:
@@ -370,7 +375,11 @@ def score_candidate(item: ScopeItem, req: Attrs, c: Component, sim: float, prece
         points -= 15  # validator.component_flags raises the review flag for this
     points += 24 * min(sim * 1.6, 1.0)
 
-    if len(c.token_set) <= 1 and not model_hit:
+    # One word is generic only when nothing else pins the record down: "OUTDOOR UNIT 12 HP" states its
+    # capacity, and "INSTALLATION OF BACNET" is the labour for exactly the item the line names.
+    pinned = bool(has.capacity or has.sizes or has.dims or has.gauge or has.sqmm or has.forms)
+    names_line_item = bool(c.token_set) and c.token_set <= set(head)
+    if len(c.token_set) <= 1 and not model_hit and not pinned and not (names_line_item and (c.install_like or c.work)):
         points -= 10
         out.warnings.append("Very generic Item Master entry")
     if c.deprecated:

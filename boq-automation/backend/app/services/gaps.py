@@ -12,10 +12,10 @@ CAUSES = {
                             "Edit its description in Review, or map it by hand."),
     "scope_review": ("Outside this run's scope",
                      "The line looks like a scope this run does not map. Map it by hand, or run it with that scope enabled."),
-    "weak_match": ("Closest records are not close enough",
+    "weak_match": ("Fill Manually/ Manual Entry Required",
                    "Item Master records exist but none fits well enough to suggest. Open the line in Review and "
                    "pick one of the closest, or search the Item Master."),
-    "no_master_record": ("Nothing like it in the Item Master",
+    "no_master_record": ("Unmatched",
                          "No record resembles this line. Add the item to the Item Master, then run mapping again."),
 }
 ORDER = list(CAUSES)

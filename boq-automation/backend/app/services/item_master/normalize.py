@@ -31,7 +31,14 @@ PHRASES: list[tuple[str, str]] = [
     (r"\bS\.?\s?S\.?(?=\s+(?:PIPE|SHEET|TANK|DUCT|ANGLE|PLATE|CHANNEL|FITTING|ELBOW|BEND|REDUCER)\b)", "SS"),
     (r"\bP\.?\s?V\.?\s?C\.?(?=\s+(?:PIPE|DRAIN|CONDUIT|FITTING|ELBOW|BEND|SHEET)\b)", "PVC"),
     (r"\bINSTALL?ATON\b|\bINSTALATION\b|\bINSTALLTION\b", "INSTALLATION"),
+    # Misspellings found in the Item Master itself ("INTALLATION OF AIR CURTAIN": 90 records).
+    (r"\bINTALL?ATION\b|\bINISTALL?ATION\b|\bINSATLL?ATION\b|\bINSTALLATIO\b|\bINSTALLAION\b|\bINSTLL?ATION\b",
+     "INSTALLATION"),
     (r"\bINSTALLING\b|\bINSTALLED\b", "INSTALLATION"),
+    # One product written as one word or two: BOQs say "Aircurtain", "Refnuts", "Multikit".
+    (r"\bAIR[- ]?CURTAINS?\b", "AIR CURTAIN"),
+    (r"\bREF[- ]?N[EU]TS?\b", "REFNET"),
+    (r"\bMULTI[- ]?KITS?\b", "MULTIKIT"),
     (r"\bFIXING\b|\bERECTION\b|\bMOUNTING\b", "INSTALLATION"),
     (r"\bPIPING\b|\bPIPES\b|\bPIPEWORK\b", "PIPE"),
     (r"\bDUCTING\b|\bDUCTWORK\b", "DUCT"),
@@ -255,10 +262,13 @@ SHORT_TR_RE = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*T\b(?![-/])")
 UNIT_WORDS_RE = re.compile(r"\b(UNIT|AC|SPLIT|CASSETTE|HIWALL|DUCTABLE|IDU|ODU|AIR CONDITIONER|TOWER)\b")
 SQMM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*SQ\.?\s*MM\b")
 CORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*CORE\b")
-GAUGE_RE = re.compile(r"(?<![\d.])(\d{2})\s*(?:G\b|GA\b|GAUGE\b|GUAGE\b|SWG\b)")
+# "24 G", "22 SWG", and "METAL DUCT 22 GSS DUCTING" (the gauge written before the sheet, GSS = galvanised
+# steel sheet). Sheet gauges run 10-30, so "50 GSS" stays a number.
+GAUGE_RE = re.compile(r"(?<![\d.])(\d{2})\s*(?:G\b|GA\b|GAUGE\b|GUAGE\b|SWG\b|(?=GSS\b))")
 MODEL_RE = re.compile(r"(?<![A-Z0-9])[A-Z][A-Z0-9]*(?:[-/][A-Z0-9]+)*(?![A-Z0-9])")
 DEPRECATED_RE = re.compile(r"^\s*(N\s*/?\s*A)\b", re.I)
-INSTALL_RE = re.compile(r"\b(INSTALL\w*|INSTALATION|INSTALATON|ERECTION|FIXING)\b", re.I)
+INSTALL_RE = re.compile(r"\b(INSTALL\w*|INSTALATION|INSTALATON|INTALL?ATION|INISTALL?ATION|INSATLL?ATION"
+                        r"|INSTLL?ATION|ERECTION|FIXING)\b", re.I)
 
 
 def canon(text: str) -> str:
@@ -461,7 +471,7 @@ def extract_attrs(text: str) -> Attrs:
             a.capacity["tr"] = _num(m.group(1))
     a.sqmm.update(float(x) for x in SQMM_RE.findall(t))
     a.core.update(float(x) for x in CORE_RE.findall(t))
-    a.gauge.update(int(x) for x in GAUGE_RE.findall(t))
+    a.gauge.update(int(x) for x in GAUGE_RE.findall(t) if 10 <= int(x) <= 30)
     a.models = extract_models(t)
     a.brands = {b for b in BRANDS if re.search(rf"\b{b}\b", t)}
     if re.search(r"\bBLUE STAR\b", t):

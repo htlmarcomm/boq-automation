@@ -49,9 +49,8 @@ Roles (defined in `app/core/permissions.py`, overridable with `ROLE_PERMISSIONS_
 
 | Role | Can |
 |---|---|
-| Admin | Everything: users and roles, Item Master uploads, knowledge base management, every project, settings |
-| BOQ Manager | Create BOQ projects, run mapping, review **and approve**, export, view the knowledge base, rename/archive and assign people to projects they can open |
-| BOQ User | Upload BOQs, run mapping, review and edit (not approve), export; only own and assigned projects |
+| Admin | Everything: users and roles, Item Master uploads, knowledge base management, settings, and every project (open, assign people, rename, archive, delete) |
+| BOQ User | Upload BOQs, run mapping, review, edit **and approve**, export; only own and assigned projects. Can rename, archive and delete projects they created |
 
 A BOQ project, with its versions, runs, mappings and exports, is visible to its creator, people assigned to it (project menu, **Project access**) and administrators. Any other id returns 404.
 
@@ -63,6 +62,7 @@ The home page, **My BOQ Projects**, lists one card per BOQ: name, client, status
 
 - **Data.** `boq_projects` owns everything of a BOQ. Each workbook version is a `boq_uploads` row (`project_id`, `version`, `previous_upload_id`, `change_summary`), stored in its own folder and never overwritten. Each run is a `processing_history` row with `project_id`; descriptions, mappings, review history (`mapping_approvals`) and exports hang off the run. `project_assignments` and `project_status_history` complete it. At most one run per project can be active, enforced by a partial unique index.
 - **Status** is derived from what actually happened (`app/services/projects.py: state`): draft, uploaded, processing, paused, failed, in progress (mapped, nothing reviewed), under review, approved (every suggested component approved), completed (verified export newer than the last review change). Every change is recorded in the status history.
+- **Delete a BOQ uploaded by mistake.** The project menu's **Delete project** permanently removes the project with every version, run, review decision and export, and its approvals stop guiding future mappings (archive instead to keep it). In **Version history**, **Delete** on the newest version removes a wrong revision and makes the previous version current again. Creators and admins only; refused while mapping is running.
 - **Pause and resume.** Each line's result is committed as soon as it is ready, so every line is a checkpoint. Pausing stops new lines from starting; lines already being matched finish and are saved. Resuming matches only the lines without a result. A run interrupted by a server restart comes back **paused**, not failed. A paused or archived project refuses changes on the server.
 - **Revisions.** Upload a revised BOQ from the menu. The previous column layout is reused, the versions are compared line by line (unchanged / quantity changed / changed / added / removed), and mapping starts at once. Lines whose text, section, unit and Cost Sheet Type are unchanged keep their components and every decision (approved, rejected, manual); only new or changed lines go to the engine. Earlier versions, their runs and review history stay available, and each version's workbook can be downloaded.
 - **Updating a run.** Besides the existing review actions, a line's text, unit or quantity can be corrected (the workbook values are kept alongside, and the workbook itself is not changed) and selected lines can be matched again in the background (`POST /api/jobs/{id}/rerun`).

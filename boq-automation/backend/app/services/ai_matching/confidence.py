@@ -37,7 +37,8 @@ DEFAULT_WEIGHTS = {
 TIE_MARGIN = 3
 DISTINCT_MARGIN = 15
 # Flags that inform but never need a human decision.
-BENIGN_FLAGS = ("Item Master cost", "Item does not state")
+# A duplicate record under another Item No. is the same item, not an alternative to choose between.
+BENIGN_FLAGS = ("Item Master cost", "Item does not state", "Same brief under other Item Nos")
 
 
 def weights() -> dict[str, float]:
@@ -61,6 +62,7 @@ class Assessment:
 
 # Requirements a labour record does not need to state (see assess).
 SIZE_LIKE = ("diameter/size", "dimensions", "thickness", "capacity", "cable size", "core count", "gauge")
+LABOUR_UNSTATED = SIZE_LIKE + ("material", "equipment type")
 
 
 def _labour(c) -> bool:
@@ -119,13 +121,9 @@ def assess(sel, threshold: int, enabled: bool, line_concerns: list[str] | None =
     verified, missing = technical_check(sel.req_attrs, sel.component.attrs, scored.model_hit)
     if _labour(sel.component):
         # An installation (labour) record such as "INSTALLATION OF COPPER ARMOURED CABLE" serves every
-        # size of the item; a size it does not state is not a gap. One it does state was already checked
-        # against the line (a different size is a conflict and never gets here).
-        has = sel.component.attrs
-        stated = bool(has.sizes or has.soft_sizes or has.dims or has.thickness or has.capacity or has.sqmm
-                      or has.core or has.gauge)
-        if not stated:
-            missing = [m for m in missing if not m.startswith(SIZE_LIKE)]
+        # size, material and unit type of the item; what it does not state is not a gap. What it does
+        # state was already checked against the line (a different size is a conflict and never gets here).
+        missing = [m for m in missing if not m.startswith(LABOUR_UNSTATED)]
     # What the component is counts as evidence of fit, never as a verified technical attribute: on its
     # own it does not open auto-approval (see the reasons below).
     identity = []
@@ -140,8 +138,12 @@ def assess(sel, threshold: int, enabled: bool, line_concerns: list[str] | None =
             ("Verified: " + ", ".join(shown) if shown else "Nothing verified")
             + (f"; not stated on the component: {', '.join(missing)}" if missing else ""))
     else:
-        add("Technical match", w["technical_unstated"],
-            "The line states no size, material, model or capacity to verify")
+        # Nothing technical to verify ("Installation of BACnet router"): how fully the record names the
+        # line's item is the evidence there is. It never opens auto-approval on its own (see below).
+        cov = min(max(getattr(scored, "coverage", 0.0), 0.0), 1.0)
+        points = w["technical_unstated"] + (w["technical"] - w["technical_unstated"]) * cov
+        add("Technical match", points, "The line states no size, material, model or capacity to verify"
+            + (f"; the component names {cov:.0%} of the item's words" if cov else ""))
     add("Match quality", w["match"] * min(scored.score, 95) / 95, f"Rule score {scored.score}")
 
     strength = history_strength(scored.history)

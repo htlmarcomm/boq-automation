@@ -43,6 +43,9 @@ NO_INSTALL_RE = re.compile(
 SCOPE_NOTE_RE = re.compile(rf"\b{_BY_OTHERS}\b|\b(?:CLIENT|OWNER)[- ]SUPPLIED\b|\bFREE[- ]ISSUE\b")
 # Words in a clause that only describe the main item: "with capacity 2.56 TR / 794 CFM",
 # "with model no. FXFQ71ARV16, 4 way cassette type". Such a clause is not another component.
+# Words of a "with ..." clause that only gives the main item's size ("with 600 mm in length").
+DIMENSION_WORDS = {"LENGTH", "LONG", "WIDTH", "WIDE", "HEIGHT", "HIGH", "DEPTH", "DEEP", "DIAMETER", "THICK",
+                   "THICKNESS", "OVERALL", "APPROX", "APPROXIMATELY", "MTR", "METER", "METRE", "M"}
 SPEC_CLAUSE_WORDS = {
     "CAPACITY", "COOLING", "HEATING", "AIRFLOW", "AIR", "FLOW", "RATED", "NOMINAL", "MODEL", "STATIC",
     "PRESSURE", "ESP", "TSP", "MEDIUM", "HIGH", "LOW", "CASSETTE", "WAY", "HIWALL", "DUCTABLE", "TOWER",
@@ -143,12 +146,29 @@ def lead_sentence(text: str) -> str:
     return text
 
 
+NOTE_RE = re.compile(r"\b(?:SHALL|SHOULD|MUST|TO BE|WILL BE|IN ACCORDANCE|AS PER)\b")
+NOTE_OPENING_RE = re.compile(r"^\W*(?:[A-Z]{1,4}\)\s*)?(?:SUPPLY|SUPPLYING|INSTALLATION|PROVIDING|PROVISION|SITC|DESIGN|"
+                             r"FABRICATION|LIFTING|DISMANTLING|TESTING)\b")
+
+
+def is_note(heading: str) -> bool:
+    """A canonical heading that is a specification note ("Ducts shall be fully sealed...") rather
+    than the name of the item group below it. A heading that opens with the work is never a note."""
+    # Only the first sentence counts: "Drain piping in CPVC with all fittings... The piping shall be
+    # insulated..." names its item first and adds its specification after.
+    lead = lead_sentence(heading)
+    return bool(NOTE_RE.search(lead)) and len(tokens(lead)) >= 6 and not NOTE_OPENING_RE.match(lead)
+
+
 def _is_spec_clause(clause: str) -> bool:
     """True when a "with ..." clause only adds figures or the unit type of the main item."""
     a = extract_attrs(clause)
+    words = {t for t in tokens(strip_activity(clause)) if not t[0].isdigit()}
+    if (a.sizes or a.soft_sizes or a.dims or a.thickness) and words <= DIMENSION_WORDS:
+        # "Aircurtain with 1200 mm length": the length is the size of the air curtain itself.
+        return True
     if not (a.capacity or a.models or a.forms or a.sides or a.refrigerants):
         return False
-    words = {t for t in tokens(strip_activity(clause)) if not t[0].isdigit()}
     return not (words - SPEC_CLAUSE_WORDS - a.models - a.brands)
 
 
@@ -268,6 +288,9 @@ def _is_spec_only(own: str) -> bool:
     return not tokens(re.sub(r"\d+(\.\d+)?\s*[A-Z]{0,3}\b", " ", own))
 
 
+# Words that make a line's own item a piece of equipment, so a heading's unit type and capacity apply to it.
+EQUIPMENT_NOUNS = {"IDU", "ODU", "UNIT", "AHU", "FCU", "CASSETTE", "HIWALL", "DUCTABLE", "TOWER", "CHILLER", "SPLIT",
+                   "PACKAGE", "PACKAGED", "CONDENSER", "COMPRESSOR", "HRV", "ERV", "DEHUMIDIFIER"}
 OWN_OVERRIDES = ("sizes", "dims", "models", "gauge", "sqmm", "core", "refrigerants", "forms", "sides")
 
 
@@ -315,6 +338,9 @@ def build_requirement(line: SalesLine) -> Requirement:
     line_context = line.context or borrowed
     ctx = [canon(c) for c in line_context]
     activities = _activities(own, ctx, line.row.cost_sheet_type)
+    # The item a line belongs to comes from headings that name it, not from notes between them
+    # ("Fan locations shall be to suit the fitout..." above "450 CFM Fan" under "Destratification Fans").
+    item_ctx = [c for c in ctx if not is_note(c)] or ctx
 
     included = [strip_activity(m.group(1)) for m in INCLUDED_RE.finditer(own)]
     cleaned_own = INCLUDED_RE.sub(" ", own)
@@ -337,8 +363,9 @@ def build_requirement(line: SalesLine) -> Requirement:
     spec_only = _is_spec_only(strip_activity(own_head))
     # "SITC of the above", "Supply of equipment": the line names no equipment or system of its own.
     generic = not spec_only and not (attrs_own.models or attrs_own.capacity or attrs_own.sizes or attrs_own.dims)         and names_no_object(head_noun_tokens(strip_activity(own_head)))
-    parent = ctx[0] if ctx else ""
-    if parent and (spec_only or generic or attrs_own.models or _names_no_component(own_head, attrs_own)):
+    parent = item_ctx[0] if item_ctx else ""
+    own_object = not (parent and (spec_only or generic or attrs_own.models or _names_no_component(own_head, attrs_own)))
+    if not own_object:
         parent_head, parent_extras = _fold_specs(*split_clauses_typed(parent))
         head = f"{strip_activity(parent_head)} {strip_activity(own_head)}".strip()
         # A heading's accessories ("...; with thermostat") describe the whole group of units
@@ -366,8 +393,14 @@ def build_requirement(line: SalesLine) -> Requirement:
     included += [e for kind, e in extras if kind == "included" and e not in included]
 
     # Head attributes come from head phrases only: the line, then its section headings.
-    section_heads = [split_clauses(c)[0] for c in ctx[:2]]
+    section_heads = [split_clauses(c)[0] for c in item_ctx[:2]]
     attrs = extract_attrs(" ".join([own_head, *section_heads]))
+    if own_object and parent and not set(tokens(own_head)) & EQUIPMENT_NOUNS:
+        # "BACnet router" under a "One way Ceiling Cassette Type Indoor Units" heading is a router: the
+        # heading's unit type, side, models and capacity describe the units, not this item. Make,
+        # material and service still apply to everything under the heading.
+        attrs.forms, attrs.sides, attrs.models = set(), set(), set()
+        attrs.capacity, attrs.inferred = {}, set()
     for key in OWN_OVERRIDES:  # a line's own figures override anything in its ancestors
         own_value = getattr(attrs_own, key)
         if own_value:

@@ -1,0 +1,34 @@
+# Production setup for one Linux server (Oracle Cloud Always Free, Ubuntu, ARM).
+# Run from this folder:  docker compose up -d --build
+#   app   - the BOQ website (FastAPI + built frontend), SQLite database and files in ./data
+#   caddy - HTTPS in front of it, with a free Let's Encrypt certificate for $DOMAIN
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: boq-app
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/backend/data
+    # Not published: only Caddy can reach it.
+    expose: ["8000"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

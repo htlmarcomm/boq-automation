@@ -140,3 +140,42 @@ def interpret(unit_cell, qty_cell, learned: frozenset[str] | set[str] = frozense
         out.status = "review"
         out.note = f"Qty \"{qty_txt}\" is a unit and the Unit column is blank; check the quantity of this row."
     return out
+
+
+# Spellings of one unit, so "Nos." and "EACH", or "RMT" and "Mtr", are not reported as different.
+# Units that measure the same thing on different scales (RMT and RFT, SQMT and SQFT) stay different:
+# the quantity would need converting. A Set is counted like Nos (a set is one countable item).
+_SAME_UNIT = {
+    "count": "NO NOS NUMBER NUM NR EA EACH PC PCE PCS PIECE UNIT SET ITEM",
+    "pair": "PAIR PR",
+    "lumpsum": "LOT JOB LS LUMPSUM LUMP",
+    "point": "POINT PT",
+    "metre": "M MTR METER METRE RM RMT RMTR RUNNINGMETER RUNNINGMETRE RUNNINGMTR LM LMT LINEARMETER LINEARMETRE",
+    "feet": "RFT FT FOOT FEET RUNNINGFEET RUNNINGFOOT LF LFT",
+    "sqm": "SQM SQMT SQMTR SQMETER SQMETRE SQRM SQRMT M2 SM SQUAREMETER SQUAREMETRE",
+    "sqft": "SQFT SFT SQF SQFEET SQFOOT SQUAREFEET SQUAREFOOT",
+    "cum": "CUM CUMT CUMTR CUMETER CUMETRE M3 CUBICMETER CUBICMETRE",
+    "cft": "CFT CUFT CUBICFEET CUBICFOOT",
+    "litre": "L LTR LT LITRE LITER",
+    "kg": "KG KILOGRAM KILO",
+}
+_UNIT_OF = {k: name for name, keys in _SAME_UNIT.items() for k in keys.split()}
+
+
+def same_unit_key(text) -> str:
+    """One key per unit, whatever its spelling: 'Nos.', 'EACH', 'Sets' -> 'count'; 'Rmt' -> 'metre'.
+    An unlisted unit is its normalised spelling (plural S dropped). '' when blank."""
+    key = unit_key(text)
+    if not key:
+        return ""
+    for k in (key, key[:-1] if key.endswith("S") and len(key) > 2 else None):
+        if k and k in _UNIT_OF:
+            return _UNIT_OF[k]
+    return key[:-1] if key.endswith("S") and len(key) > 2 else key
+
+
+def units_differ(line_unit, component_unit) -> bool:
+    """Whether a component's Item Master unit is a different unit from the BOQ line's.
+    Never when either side has no unit: nothing to compare."""
+    a, b = same_unit_key(line_unit), same_unit_key(component_unit)
+    return bool(a and b and a != b)

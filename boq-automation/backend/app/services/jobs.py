@@ -231,6 +231,15 @@ def boq_layout(boq, sheet: str) -> dict | None:
     return entry.get("layout") if entry else None
 
 
+def sheet_path(boq, sheet: str) -> Path:
+    """The file holding a worksheet of an upload: the upload itself, or for several worksheets
+    combined into one (boq_parser/combine.py) the combined workbook written beside it."""
+    entry = next((x for x in boq.sheets or [] if x.get("name") == sheet), None)
+    if entry and entry.get("file"):
+        return Path(boq.stored_path).parent / entry["file"]
+    return Path(boq.stored_path)
+
+
 def _engine(db, job: ProcessingHistory, ai_client=None, failure_limit: int = 0) -> MatchingEngine:
     cfg = job.config
     # Translate the engineers' mapping logic document into search rules if it changed (one AI call,
@@ -400,7 +409,7 @@ def _run(job_id: int, ai_client=None) -> None:
         try:
             cfg = job.config
             settings = get_settings()
-            parsed = parse_boq(job.boq.stored_path, job.sheet, boq_layout(job.boq, job.sheet))
+            parsed = parse_boq(sheet_path(job.boq, job.sheet), job.sheet, boq_layout(job.boq, job.sheet))
             done = set(db.scalars(select(BOQDescription.row_number).where(BOQDescription.job_id == job.id)))
             engine = _engine(db, job, ai_client, settings.ai_failure_limit)
             kb = engine.config.knowledge
@@ -612,7 +621,7 @@ def rerun_lines(job_id: int, description_ids: list[int], user_id: int | None, ai
 def regenerate(db, desc: BOQDescription, user_id: int | None, ai_client=None) -> None:
     """Re-run one line, honouring engineer-edited requirements and edited line fields."""
     job = db.get(ProcessingHistory, desc.job_id)
-    parsed = parse_boq(job.boq.stored_path, job.sheet, boq_layout(job.boq, job.sheet))
+    parsed = parse_boq(sheet_path(job.boq, job.sheet), job.sheet, boq_layout(job.boq, job.sheet))
     line = next(l for l in parsed.lines if l.row.row == desc.row_number)
     edited = (desc.edits or {}).get("original", {})
     if "description" in edited:
@@ -746,8 +755,8 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
     db.flush()
     folder = settings.storage_dir / "exports" / str(record.id)
     folder.mkdir(parents=True, exist_ok=True)
-    source = Path(job.boq.stored_path)
-    out = folder / f"{source.stem}_mapped{source.suffix}"
+    source = sheet_path(job.boq, job.sheet)
+    out = folder / f"{Path(job.boq.stored_path).stem}_mapped{source.suffix}"
     if errors:
         record.verification = {"ok": False, "errors": errors, "checks": {}}
     else:

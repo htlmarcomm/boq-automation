@@ -8,7 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import { useProject, useProjectPath } from "../context/ProjectContext";
 import { useProjectActions } from "../components/projectDialogs";
 import { ErrorNote, FileDrop, FileSummary, Guide, Modal, PageHeader, PreviewTable, Spinner } from "../components/ui";
-import ColumnMapping, { layoutOf, LayoutStatus } from "../components/ColumnMapping";
+import ColumnMapping, { COMBINED, layoutOf, LayoutStatus, otherSheets } from "../components/ColumnMapping";
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 
@@ -119,6 +119,12 @@ export default function UploadPage() {
                     <button className="btn btn-ghost btn-sm" onClick={() => actions.open("revise")}>Upload revised BOQ</button>)
                   : <button className="btn btn-ghost btn-sm" onClick={() => setReplacing("boq")}>Change</button>} />
               <LayoutStatus upload={boq} onEdit={() => setMapping(true)} />
+              {boq.selected_sheet !== COMBINED && otherSheets(boq).length > 1 && (
+                <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-[13px] text-slate-600">
+                  <span>This workbook has {otherSheets(boq).length} BOQ worksheets. Only “{boq.selected_sheet}” is processed.</span>
+                  <button className="btn btn-ghost btn-sm whitespace-nowrap" onClick={() => setMapping("several")}>Process several together</button>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
                 {boq.has_macros ? <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-emerald-600" /> Macros detected; exports keep them intact</span> : <span />}
                 <span className="flex gap-1">
@@ -149,7 +155,7 @@ export default function UploadPage() {
 
       {actions.dialogs}
       {mapping && boq && (
-        <ColumnMapping upload={boq} onClose={() => setMapping(false)}
+        <ColumnMapping upload={boq} initialMode={mapping === "several" ? "several" : undefined} onClose={() => setMapping(false)}
           onSaved={(u, sum) => { setBoqs(boqs.map((x) => (x.id === u.id ? u : x))); refreshProgress(); ctx?.refresh();
             notify(`${sum.lines} BOQ items found in "${u.selected_sheet}".`); }} />
       )}

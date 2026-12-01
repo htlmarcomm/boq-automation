@@ -23,6 +23,8 @@ from app.models.tables import (
 )
 from app.services.item_master import store as item_master_store
 from app.services import jobs, projects
+from app.services.boq_parser.combine import COMBINED_FILE, COMBINED_SHEET, combine_sheets, combined_entry
+from app.services.excel_processor.workbook import WorkbookError
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(current_user)])
@@ -341,6 +343,9 @@ def compare(pid: int, to_version: int | None = None, from_version: int | None = 
 
 def _reuse_layout(prev: BOQUpload, new: BOQUpload) -> None:
     """A revision normally keeps the worksheet and columns the engineer confirmed last time."""
+    if prev.selected_sheet == COMBINED_SHEET:
+        _reuse_combination(prev, new)
+        return
     layout = jobs.boq_layout(prev, prev.selected_sheet)
     if not layout or not any(s.get("name") == prev.selected_sheet for s in new.sheets or []):
         return
@@ -350,6 +355,32 @@ def _reuse_layout(prev: BOQUpload, new: BOQUpload) -> None:
         if s.get("name") == prev.selected_sheet:
             s["layout"], s["header_row"] = copy.deepcopy(layout), layout.get("header_row")
     new.sheets, new.selected_sheet = sheets, prev.selected_sheet
+    try:
+        if not projects.parse_version(new).lines:
+            raise ValueError("no lines")
+    except Exception:
+        new.sheets, new.selected_sheet = before
+
+
+def _reuse_combination(prev: BOQUpload, new: BOQUpload) -> None:
+    """A revision of a BOQ processed as several worksheets combined: combine the same worksheets,
+    with the columns confirmed last time, when the revision still has them all."""
+    entry = next((s for s in prev.sheets or [] if s.get("name") == COMBINED_SHEET), None)
+    names = (entry or {}).get("combined_from") or []
+    have = {s.get("name"): dict(s) for s in new.sheets or []}
+    if len(names) < 2 or any(n not in have for n in names):
+        return
+    for n in names:
+        layout = jobs.boq_layout(prev, n)
+        if layout:
+            have[n]["layout"], have[n]["header_row"] = copy.deepcopy(layout), layout.get("header_row")
+    try:
+        layout = combine_sheets(new.stored_path, [have[n] for n in names], Path(new.stored_path).parent / COMBINED_FILE)
+    except WorkbookError:
+        return
+    before = (copy.deepcopy(new.sheets), new.selected_sheet)
+    new.sheets = [have[s.get("name")] for s in new.sheets or []] + [combined_entry(layout)]
+    new.selected_sheet = COMBINED_SHEET
     try:
         if not projects.parse_version(new).lines:
             raise ValueError("no lines")

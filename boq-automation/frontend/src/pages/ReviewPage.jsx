@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, BookOpenCheck, Check, ChevronRight, ClipboardCheck, Eye, Flag, Pencil, Plus, RefreshCw, Replace,
-  RotateCcw, Search, ShieldCheck, Tag, ThumbsDown, Trash2, X,
+  RotateCcw, Ruler, Search, ShieldCheck, Tag, ThumbsDown, Trash2, X,
 } from "lucide-react";
 import { api, errorText } from "../services/api";
 import { useWork } from "../context/WorkContext";
@@ -23,12 +23,15 @@ const EXTRA_FILTERS = [
   { key: "check", label: "Added, with notes to check", test: (d) => live(d).some((m) => m.approval === "auto" && (m.review_reasons ?? []).length > 0) },
   { key: "low", label: "Low confidence", test: (d, t) => live(d).some((m) => m.confidence < t) },
   { key: "inferred", label: "Inferred components", test: (d) => live(d).some((m) => m.selection_type === "Inferred") },
+  { key: "uom", label: "Unit differs from the BOQ line", test: (d) => live(d).some((m) => m.uom_mismatch) },
   { key: "flagged", label: "Flagged lines", test: (d) => d.flagged },
   { key: "history", label: "Backed by verified BOQs", test: (d) => live(d).some((m) => (m.evidence ?? []).length > 0) },
   { key: "reclassified", label: "Reclassified vs Item Master",
     test: (d) => live(d).some((m) => m.master_cost_sheet_type && m.master_cost_sheet_type !== m.cost_sheet_type) },
   { key: "scope", label: "Possibly outside this run's scope", test: (d) => d.status === "scope_review" },
 ];
+
+const unitNote = (d, m) => `Unit differs: the BOQ line is in ${d.uom}, this component is in ${m.component_uom} in the Item Master. Check the quantity before approving.`;
 
 /* ---------- historical evidence ---------- */
 
@@ -119,9 +122,9 @@ function Candidates({ d, highlight }) {
 function ComponentDetails({ d, m, threshold, onClose }) {
   const cand = d.candidates.find((c) => c.item_no === m.item_no);
   const matched = cand?.reasons.length ? cand.reasons : m.reason ? [m.reason] : [];
-  const concerns = [...m.flags, ...(cand?.warnings ?? [])].filter((x, i, a) => a.indexOf(x) === i);
+  const concerns = [...(m.uom_mismatch ? [unitNote(d, m)] : []), ...m.flags, ...(cand?.warnings ?? [])].filter((x, i, a) => a.indexOf(x) === i);
   return (
-    <Modal title={m.item_brief} subtitle={<span><span className="font-mono">{m.item_no}</span> · {m.cost_sheet_type}</span>} size="lg" onClose={onClose}>
+    <Modal title={m.item_brief} subtitle={<span><span className="font-mono">{m.item_no}</span> · {m.cost_sheet_type}{m.component_uom ? ` · ${m.component_uom}` : ""}</span>} size="lg" onClose={onClose}>
       <div className="space-y-5">
         <div className="rounded-lg bg-slate-50 px-4 py-3">
           <div className="eyebrow">BOQ description</div>
@@ -457,7 +460,7 @@ function LineSection({ d, stage, open, onToggle, act, onDetails, onLine, onPick,
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {ms.map((m) => (
-                    <tr key={m.id} className={`table-row ${picked.has(m.id) ? "bg-rose-50/40" : ""}`}>
+                    <tr key={m.id} className={`table-row ${picked.has(m.id) ? "bg-rose-50/40" : m.uom_mismatch ? "bg-amber-50/60" : ""}`}>
                       <td className="w-8 !pr-0"><input type="checkbox" className="accent-brand-600" aria-label={`Select ${m.item_brief}`}
                         checked={picked.has(m.id)} onChange={() => togglePick(m.id)} /></td>
                       <td>
@@ -471,6 +474,12 @@ function LineSection({ d, stage, open, onToggle, act, onDetails, onLine, onPick,
                           <div className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
                             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
                             <span>{m.status === "approved" ? "Check: " : ""}{m.review_reasons[0]}{m.review_reasons.length > 1 ? ` (+${m.review_reasons.length - 1} more)` : ""}</span>
+                          </div>
+                        )}
+                        {m.uom_mismatch && (
+                          <div className="mt-1 flex items-start gap-1.5 text-xs font-medium text-amber-800">
+                            <Ruler size={13} className="mt-0.5 shrink-0" />
+                            <span>{unitNote(d, m)}</span>
                           </div>
                         )}
                         {m.excluded && (

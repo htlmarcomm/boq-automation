@@ -102,6 +102,8 @@ export const api = {
     get(`/uploads/boq/${id}/layout`, { sheet, header_row }),
   saveBoqLayout: (id, body) =>
     http.put(`/uploads/boq/${id}/layout`, body).then((r) => r.data),
+  combineBoqSheets: (id, sheets) =>
+    http.post(`/uploads/boq/${id}/combine`, { sheets }).then((r) => r.data),
 
   itemMasters: () => get("/uploads/item-master"),
   uploadItemMaster: (f, p) => upload("/uploads/item-master", f, p),

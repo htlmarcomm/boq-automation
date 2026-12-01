@@ -22,8 +22,10 @@ from app.schemas import api as s
 from app.services import gaps as gap_causes, jobs, kytes_service, metrics, projects
 from app.services.item_master import bundle, exclusions, store as item_master_store
 from app.services.excel_export import kytes
+from app.services.boq_parser.combine import COMBINED_FILE, COMBINED_SHEET, combine_sheets, combined_entry
 from app.services.boq_parser.layout import detect_layout, layout_at, validate_layout
 from app.services.boq_parser.parser import parse_boq, parse_generic
+from app.services.boq_parser.units import units_differ
 from app.services.excel_processor.workbook import WorkbookError, inspect_boq, open_values, preview_sheet
 from app.services.knowledge import service as knowledge
 
@@ -146,7 +148,9 @@ def detect_boq_layout(uid: int, sheet: str, header_row: int | None = None, db: S
                       user: User = Depends(current_user)):
     """Suggested columns for a worksheet, optionally from a header row the engineer picked."""
     row = boq_for(db, user, uid)
-    wb = open_values(row.stored_path)
+    if sheet == COMBINED_SHEET and jobs.boq_layout(row, sheet):
+        return jobs.boq_layout(row, sheet)  # written by the app: its columns are known
+    wb = open_values(jobs.sheet_path(row, sheet))
     try:
         if sheet not in wb.sheetnames:
             raise HTTPException(404, f"Worksheet not found: {sheet}")
@@ -166,6 +170,9 @@ def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db), use
             projects.ensure_editable(project)
         except projects.ProjectLocked as e:
             raise HTTPException(409, str(e))
+    if body.sheet == COMBINED_SHEET and jobs.boq_layout(row, body.sheet):
+        # The combined worksheet's columns are the app's own: choosing it only selects it again.
+        return _select_sheet(db, row, project, user, body.sheet, jobs.boq_layout(row, body.sheet))
     wb = open_values(row.stored_path)
     try:
         if body.sheet not in wb.sheetnames:
@@ -209,11 +216,57 @@ def save_boq_layout(uid: int, body: LayoutIn, db: Session = Depends(get_db), use
     return {"upload": s.BOQUploadOut.model_validate(row).model_dump(mode="json"), "summary": _layout_summary(parsed)}
 
 
+def _select_sheet(db, row, project, user, sheet: str, layout: dict) -> dict:
+    """Make an already-known worksheet the one processed, after checking it still yields BOQ items."""
+    try:
+        parsed = parse_boq(jobs.sheet_path(row, sheet), sheet, layout)
+    except WorkbookError as e:
+        raise HTTPException(422, str(e))
+    if not parsed.lines:
+        raise HTTPException(422, "No BOQ items were found. " + " ".join(parsed.warnings))
+    row.selected_sheet = sheet
+    if project is not None:
+        projects.sync(db, project, user.id)
+    db.commit()
+    return {"upload": s.BOQUploadOut.model_validate(row).model_dump(mode="json"), "summary": _layout_summary(parsed)}
+
+
+class CombineIn(BaseModel):
+    sheets: list[str] = Field(min_length=2)
+
+
+@router.post("/uploads/boq/{uid}/combine")
+def combine_boq_sheets(uid: int, body: CombineIn, db: Session = Depends(get_db),
+                       user: User = Depends(require("boq:upload"))):
+    """Process several worksheets as one BOQ, one below the other, each under its sheet name.
+    The original file is not changed: the combined worksheet is written to a new file beside it."""
+    row = boq_for(db, user, uid)
+    project = db.get(projects.BOQProject, row.project_id) if row.project_id else None
+    if project is not None:
+        try:
+            projects.ensure_editable(project)
+        except projects.ProjectLocked as e:
+            raise HTTPException(409, str(e))
+    by_name = {x.get("name"): x for x in row.sheets or []}
+    names = list(dict.fromkeys(body.sheets))
+    if COMBINED_SHEET in names:
+        raise HTTPException(422, f"'{COMBINED_SHEET}' is itself a combination; choose the original worksheets")
+    try:
+        layout = combine_sheets(row.stored_path, [by_name.get(n) or {"name": n} for n in names],
+                                jobs.sheet_path(row, COMBINED_SHEET) if COMBINED_SHEET in by_name
+                                else Path(row.stored_path).parent / COMBINED_FILE)
+    except WorkbookError as e:
+        raise HTTPException(422, str(e))
+    entry = combined_entry(layout)
+    row.sheets = [dict(x) for x in row.sheets or [] if x.get("name") != COMBINED_SHEET] + [entry]
+    return _select_sheet(db, row, project, user, COMBINED_SHEET, entry["layout"])
+
+
 @router.get("/uploads/boq/{uid}/preview")
 def boq_preview(uid: int, sheet: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
     row = boq_for(db, user, uid)
     try:
-        return preview_sheet(row.stored_path, sheet or row.selected_sheet)
+        return preview_sheet(jobs.sheet_path(row, sheet or row.selected_sheet), sheet or row.selected_sheet)
     except WorkbookError as e:
         raise HTTPException(422, str(e))
 
@@ -426,9 +479,12 @@ def descriptions(jid: int, db: Session = Depends(get_db), user: User = Depends(c
             .order_by(BOQDescription.row_number))
     rows = db.scalars(stmt).all()
     blocked = jobs.excluded_items(job.item_master_upload_id)
+    unit_of = {c.item_no: c.uom for c in jobs.components_for(job.item_master_upload_id)}
     for d in rows:
         for m in d.mappings:
             m.excluded = blocked.get(m.item_no, "")  # not stored: read from the Item Master every time
+            m.component_uom = unit_of.get(m.item_no, "")
+            m.uom_mismatch = units_differ(d.uom, m.component_uom)  # follows an edited line unit too
     return rows
 
 

@@ -71,6 +71,8 @@ class JobOut(ORM):
 class MappingOut(ORM):
     id: int
     excluded: str = ""  # why this component may no longer be used ("" = eligible); read live, not stored
+    component_uom: str = ""  # the component's unit in the Item Master; read live, not stored
+    uom_mismatch: bool = False  # that unit is a different unit from the BOQ line's (Nos vs Sqm, RMT vs RFT)
     item_no: str
     item_brief: str
     cost_sheet_type: str

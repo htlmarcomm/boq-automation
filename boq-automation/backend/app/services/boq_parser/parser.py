@@ -89,6 +89,9 @@ class BoqRow:
     # locations.py); column_qty is then the figure in the layout's quantity column itself (None: blank).
     qty_from_locations: bool = False
     column_qty: float | None = None
+    # A rate or amount above 0 on the row (generic BOQs). With the cost column of the Kytes template,
+    # this lets a quantity of "RO" (rate only) or 0 still be mapped (see eligibility.check_row).
+    priced: bool = False
 
     @property
     def text(self) -> str:
@@ -406,6 +409,15 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             continue
         if not desc or desc.replace(".", "").isdigit():
             continue
+        if _s(at(v, "group")):
+            # A worksheet of a combined BOQ (combine.py): the heading above everything of that sheet.
+            row = BoqRow(row=r, unique_no=f"R{r}", parent_no="", cust_ref="", item_brief="", description=desc,
+                         sales_item="N", cost_sheet_type="", billable_qty=0.0, uom="", cost=0.0, class_name="",
+                         item_no="")
+            rows.append(row)
+            stack[:] = [(-1, row, True)]
+            last_line, prev_kind = None, "heading"
+            continue
         if TOTAL_RE.search(desc):
             prev_kind = "total"
             continue
@@ -435,6 +447,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                      description=desc, sales_item="Y" if is_line else "N",
                      cost_sheet_type=_s(at(v, "cost_sheet_type")), cost=0.0, class_name="", item_no="", **uq)
         row.qty_from_locations, row.column_qty = from_locations, column_qty
+        row.priced = bool((rate and rate > 0) or (amount and amount > 0))
         rows.append(row)
         if is_line:
             row.parent_row = stack[-1][1].row if stack else 0
@@ -464,6 +477,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                 level = stack[-1][0] + 1
             else:
                 level = stack[-1][0] if stack else 1
+        level = max(level, 0)  # only a combined BOQ's worksheet row (level -1) sits above titles
         while stack and stack[-1][0] >= level:
             stack.pop()
         row.parent_row = stack[-1][1].row if stack else 0

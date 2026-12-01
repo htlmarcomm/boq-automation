@@ -15,6 +15,9 @@ checked on that line's own cells. Nothing is assumed or filled in from other row
 A line whose quantity or unit is zero is skipped entirely (status "zero"): it is not matched,
 gets no suggestions or historical examples, never enters the review queue and is not a
 mapping failure. Blank and missing values are not zero; they follow the missing-value rule.
+
+Exception: a line whose quantity is 0 or "RO" (rate only) but which carries a price (a rate,
+amount or cost above 0) is mapped. Only a 0 / RO quantity with no price is skipped.
 """
 import re
 from dataclasses import dataclass
@@ -25,6 +28,7 @@ _BLANK = {"", "-", "--", "—", "–", "na", "n/a", "nil", "none", "null", "."}
 # A number, optionally followed by a word that only names the column ("0 Qty", "0 Units").
 _NUMBER_WORD = re.compile(r"^\s*([+-]?\d+(?:[.,]\d+)*|[+-]?\.\d+)\s*(qty|qtys|quantity|quantities|units?|nos?|no\.)?\.?\s*$",
                           re.IGNORECASE)
+_RATE_ONLY = re.compile(r"^\s*(r\s*\.?\s*o\s*\.?|rate\s*only)\s*$", re.IGNORECASE)
 
 ZERO_MESSAGES = {
     "quantity": "No components could be added because the quantity is 0.",
@@ -96,8 +100,17 @@ class Eligibility:
     zero: str = ""  # "quantity" | "unit" | "both" when skipped because of a zero
 
 
-def check(unit: str, qty_state: str, qty_raw: str, zero_rule: str = "skip") -> Eligibility:
-    """zero_rule is accepted for older callers and ignored: a zero quantity is always skipped."""
+def is_rate_only(qty_raw) -> bool:
+    """The quantity cell says "RO" / "R.O." / "Rate Only": the client wants a price, not a quantity."""
+    return bool(_RATE_ONLY.match(str(qty_raw or "")))
+
+
+def check(unit: str, qty_state: str, qty_raw: str, zero_rule: str = "skip", priced: bool = False) -> Eligibility:
+    """zero_rule is accepted for older callers and ignored: a zero quantity is always skipped,
+    unless the line is priced (a rate, amount or cost above 0): a quantity of 0 or "RO" (rate only)
+    on a priced line is mapped. With no price it is skipped exactly as before."""
+    if priced and (qty_state == "zero" or (qty_state == "invalid" and is_rate_only(qty_raw))):
+        qty_state = "valid"  # the quantity check is passed; the unit is still checked as usual
     zero_unit = unit_is_zero(unit)
     zero_qty = qty_state == "zero"
     problems = []
@@ -121,7 +134,8 @@ def check_row(row) -> Eligibility:
     A corrected interchange is checked on the corrected values and, when mapped, every suggestion
     carries the note so the engineer sees where the quantity came from. A possible interchange
     that was not corrected keeps the existing rule, and the skip reason says what to check."""
-    ok = check(row.uom, row.qty_state, row.qty_raw)
+    priced = bool(getattr(row, "priced", False) or (getattr(row, "cost", 0) or 0) > 0)
+    ok = check(row.uom, row.qty_state, row.qty_raw, priced=priced)
     note = getattr(row, "unit_qty_note", "")
     fix = getattr(row, "unit_qty_fix", "")
     if not note:

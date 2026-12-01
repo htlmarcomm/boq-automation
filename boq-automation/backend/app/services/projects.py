@@ -309,8 +309,8 @@ def _item(change: str, o, n) -> dict:
 
 def parse_version(upload: BOQUpload):
     from app.services.boq_parser.parser import parse_boq
-    from app.services.jobs import boq_layout
-    return parse_boq(upload.stored_path, upload.selected_sheet, boq_layout(upload, upload.selected_sheet))
+    from app.services.jobs import boq_layout, sheet_path
+    return parse_boq(sheet_path(upload, upload.selected_sheet), upload.selected_sheet, boq_layout(upload, upload.selected_sheet))
 
 
 def compare(old: BOQUpload, new: BOQUpload) -> dict:

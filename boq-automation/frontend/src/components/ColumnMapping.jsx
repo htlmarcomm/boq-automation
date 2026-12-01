@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, CornerDownRight } from "lucide-react";
 import { api, errorText } from "../services/api";
-import { ErrorNote, InfoTip, Modal, Spinner } from "./ui";
+import { ErrorNote, InfoTip, Modal, Segmented, Spinner } from "./ui";
 
 const ROLES = [
   { key: "description", label: "Description", required: true, hint: "The text describing each BOQ item. The AI reads this to find components." },
@@ -19,6 +19,20 @@ const letter = (i) => {
   return s;
 };
 
+export const COMBINED = "Combined BOQ";
+
+// A worksheet that can be one of several combined: a client BOQ layout with its columns known.
+function combinable(s) {
+  const l = s.layout;
+  if (!l || l.format !== "generic") return { ok: false, why: "Sales BOM template" };
+  if (l.needs_mapping || l.columns?.description == null || l.columns?.unit == null || l.columns?.quantity == null || !l.header_row)
+    return { ok: false, why: "Confirm its columns first" };
+  return { ok: true, why: `Headings on row ${l.header_row}` };
+}
+
+// Worksheets of a client BOQ layout that could be processed together.
+export const otherSheets = (u) => (u?.sheets ?? []).filter((s) => s.name !== COMBINED && (s.rows ?? 2) > 1 && s.layout?.format === "generic");
+
 export function layoutOf(u) {
   return u?.sheets.find((s) => s.name === u.selected_sheet)?.layout;
 }
@@ -26,6 +40,15 @@ export function layoutOf(u) {
 export function LayoutStatus({ upload, onEdit }) {
   const lay = layoutOf(upload);
   if (!lay) return null;
+  if (upload.selected_sheet === COMBINED) {
+    return (
+      <div className="flex items-center justify-between gap-3 text-[13px] text-slate-600">
+        <span className="flex min-w-0 items-center gap-1.5"><CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+          <span className="truncate">{lay.combined_from?.length} worksheets, one below the other: {lay.combined_from?.join(", ")}</span></span>
+        <button className="btn btn-ghost btn-sm" onClick={onEdit}>Worksheets</button>
+      </div>
+    );
+  }
   if (lay.format === "sales_bom") {
     return (
       <div className="flex items-center justify-between gap-3 text-[13px] text-slate-600">
@@ -63,10 +86,16 @@ export function LayoutStatus({ upload, onEdit }) {
   );
 }
 
-export default function ColumnMapping({ upload, onSaved, onClose }) {
+export default function ColumnMapping({ upload: initial, onSaved, onClose, initialMode }) {
+  const [upload, setUpload] = useState(initial);
   const sheets = upload.sheets.filter((s) => (s.rows ?? 2) > 1);
-  const [sheet, setSheet] = useState(upload.selected_sheet);
-  const [layout, setLayout] = useState(layoutOf(upload) ?? null);
+  const originals = sheets.filter((s) => s.name !== COMBINED);
+  const combinedEntry = upload.sheets.find((s) => s.name === COMBINED);
+  const [mode, setMode] = useState(initialMode ?? (upload.selected_sheet === COMBINED ? "several" : "one"));
+  const [picked, setPicked] = useState(combinedEntry?.combined_from ?? []);
+  const [backToSeveral, setBackToSeveral] = useState(false);
+  const [sheet, setSheet] = useState(upload.selected_sheet === COMBINED ? (originals[0]?.name ?? COMBINED) : upload.selected_sheet);
+  const [layout, setLayout] = useState(upload.selected_sheet === COMBINED ? null : (layoutOf(upload) ?? null));
   const [headerRow, setHeaderRow] = useState(layout?.header_row ?? null);
   const [columns, setColumns] = useState(layout?.columns ?? {});
   const [preview, setPreview] = useState([]);
@@ -75,6 +104,7 @@ export default function ColumnMapping({ upload, onSaved, onClose }) {
   const [summary, setSummary] = useState(null);
 
   useEffect(() => { api.boqPreview(upload.id, sheet).then((p) => setPreview(p.rows)).catch(() => setPreview([])); }, [sheet, upload.id]);
+  useEffect(() => { if (mode === "one" && !layout) detect(sheet); }, [mode]); // eslint-disable-line
 
   async function detect(nextSheet, row) {
     setError(null);
@@ -90,9 +120,27 @@ export default function ColumnMapping({ upload, onSaved, onClose }) {
     try {
       const r = await api.saveBoqLayout(upload.id, layout.format === "sales_bom"
         ? { sheet, header_row: null, columns: {} } : { sheet, header_row: headerRow, columns });
-      setSummary(r.summary);
+      setUpload(r.upload);
+      onSaved(r.upload, r.summary);
+      if (backToSeveral) { // columns of one sheet confirmed on the way to combining: back to the list
+        setBackToSeveral(false); setMode("several");
+        if (!picked.includes(sheet)) setPicked([...picked, sheet]);
+      } else setSummary(r.summary);
+    } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+  }
+
+  async function combine() {
+    setSaving(true); setError(null);
+    try {
+      const order = originals.map((s) => s.name).filter((n) => picked.includes(n));
+      const r = await api.combineBoqSheets(upload.id, order);
+      setUpload(r.upload); setSummary(r.summary);
       onSaved(r.upload, r.summary);
     } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+  }
+
+  function editColumns(name) {
+    setBackToSeveral(true); setMode("one"); setSheet(name); setLayout(null); // detected by the mode effect
   }
 
   if (summary) {
@@ -122,20 +170,52 @@ export default function ColumnMapping({ upload, onSaved, onClose }) {
 
   return (
     <Modal title="BOQ columns" subtitle="Tell the app where each piece of information is. Your file is not changed." size="lg" onClose={onClose}
-      footer={<>
+      footer={mode === "several" ? <>
+        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={saving || picked.length < 2} onClick={combine}>
+          {saving ? "Combining…" : `Combine ${picked.length || ""} worksheets`}
+        </button>
+      </> : <>
         <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={saving || !layout || (layout.format === "generic" && (ROLES.some((r) => r.required && (columns[r.key] === undefined || columns[r.key] === null)) || !headerRow))} onClick={save}>
           {saving ? "Checking…" : "Save and check"}
         </button>
       </>}>
       <ErrorNote text={error} />
+      {originals.length > 1 && (
+        <div className="mb-4">
+          <Segmented value={mode} onChange={(m) => { setError(null); setBackToSeveral(false); setMode(m); }}
+            options={[{ value: "one", label: "One worksheet" }, { value: "several", label: "Several worksheets" }]} />
+        </div>
+      )}
+      {mode === "several" ? (
+        <>
+          <p className="text-sm text-slate-600">The chosen worksheets are processed as one BOQ, one below the other in the order shown. Each sheet&apos;s items come under a heading with the sheet&apos;s name, which becomes a section of the final BOQ.</p>
+          <ul className="mt-4 divide-y divide-slate-100 rounded-lg border border-slate-200">
+            {originals.map((s) => {
+              const c = combinable(s);
+              const on = picked.includes(s.name);
+              return (
+                <li key={s.name} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+                  <input type="checkbox" className="h-4 w-4" disabled={!c.ok} checked={on && c.ok}
+                    onChange={() => setPicked(on ? picked.filter((n) => n !== s.name) : [...picked, s.name])} />
+                  <span className="flex-1 truncate text-slate-900">{s.name}{s.state !== "visible" ? <span className="text-slate-400"> (hidden)</span> : null}</span>
+                  <span className={`whitespace-nowrap text-xs ${c.ok ? "text-slate-500" : "text-amber-700"}`}>{c.why}</span>
+                  {s.layout?.format === "generic" && <button className="btn btn-ghost btn-sm" onClick={() => editColumns(s.name)}>Columns</button>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : <>
+      {backToSeveral && <p className="mb-3 text-[13px] text-slate-600">Confirm the columns of “{sheet}”; you then return to the list of worksheets.</p>}
       <div className="grid gap-4 sm:grid-cols-2">
         <label><span className="label">Worksheet</span>
           <select className="input" value={sheet} onChange={(e) => { setSheet(e.target.value); detect(e.target.value); }}>
-            {sheets.map((s) => <option key={s.name} value={s.name}>{s.name}{s.state !== "visible" ? " (hidden)" : ""}</option>)}
+            {(backToSeveral ? originals : sheets).map((s) => <option key={s.name} value={s.name}>{s.name}{s.state !== "visible" ? " (hidden)" : ""}</option>)}
           </select>
         </label>
-        {layout?.format === "generic" && (
+        {layout?.format === "generic" && sheet !== COMBINED && (
           <label><span className="label flex items-center gap-1">Heading row <InfoTip text="The row that holds the column names, such as Description, Unit and Qty." /></span>
             <input type="number" min={1} max={60} className="input" value={headerRow ?? ""}
               onChange={(e) => { const n = Number(e.target.value) || null; setHeaderRow(n); if (n) detect(sheet, n); }} />
@@ -143,7 +223,9 @@ export default function ColumnMapping({ upload, onSaved, onClose }) {
         )}
       </div>
 
-      {!layout ? <Spinner /> : layout.format === "sales_bom" ? (
+      {!layout ? <Spinner /> : sheet === COMBINED ? (
+        <p className="mt-5 flex items-center gap-2 text-sm text-slate-700"><CheckCircle2 size={16} className="text-emerald-600" /> The worksheets {layout.combined_from?.join(", ")}, one below the other. To change them, use Several worksheets.</p>
+      ) : layout.format === "sales_bom" ? (
         <p className="mt-5 flex items-center gap-2 text-sm text-slate-700"><CheckCircle2 size={16} className="text-emerald-600" /> This worksheet uses the Sales BOM template; its columns are recognised automatically.</p>
       ) : (
         <>
@@ -184,6 +266,7 @@ export default function ColumnMapping({ upload, onSaved, onClose }) {
           )}
         </>
       )}
+      </>}
     </Modal>
   );
 }

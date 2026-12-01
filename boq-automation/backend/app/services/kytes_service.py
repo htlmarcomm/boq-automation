@@ -105,7 +105,7 @@ def _line_data(db, job: ProcessingHistory, by_no: dict, enabled: list[str]) -> t
 def generate(db, job: ProcessingHistory, user_id: int | None) -> KytesExport:
     """Write, read back and validate the Kytes workbook. Always returns a record; only a
     verified one has a file."""
-    from app.services.jobs import boq_layout, components_for  # jobs imports heavy matching code
+    from app.services.jobs import boq_layout, components_for, sheet_path  # jobs imports heavy matching code
 
     settings = get_settings()
     record = KytesExport(job_id=job.id, status="failed", created_by=user_id, summary={}, validation={})
@@ -122,10 +122,10 @@ def generate(db, job: ProcessingHistory, user_id: int | None) -> KytesExport:
         by_no = {c.item_no: c for c in components_for(job.item_master_upload_id)}
         enabled = job.config["cost_sheet_types"]
         lines, errors, pending = _line_data(db, job, by_no, enabled)
-        source = Path(job.boq.stored_path)
+        source = sheet_path(job.boq, job.sheet)
         parsed = parse_boq(source, job.sheet, boq_layout(job.boq, job.sheet))
         project = projects.project_of_job(db, job)
-        title = (project.name if project else "") or (project.client_name if project else "") or source.stem
+        title = (project.name if project else "") or (project.client_name if project else "") or Path(job.boq.stored_path).stem
         rows, built = kytes.build_rows(parsed, source, lines, title, by_no, tpl)
         errors += built["errors"]
         warn = list(tpl.warnings) + built["warnings"]

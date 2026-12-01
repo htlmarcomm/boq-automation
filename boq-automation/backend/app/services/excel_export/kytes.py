@@ -643,12 +643,24 @@ def item_type_of(r: KRow) -> str:
     return r.item_type or ("Section" if r.kind == "section" else "Item")
 
 
+def _ref_value(ref: str):
+    """A Cust Ref No. that is a plain number ("1", "1.2") is written as a number, not text;
+    "1.10", "1.2.3" or "A" stay text, since as a number they would change or cannot be one."""
+    text = (ref or "").strip()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        f = float(text)
+        n = int(f) if f.is_integer() else f
+        if str(n) == text:
+            return n
+    return ref
+
+
 def sales_bom_values(r: KRow, n: int, cols: dict[str, str]) -> dict[str, object]:
     """Sales BOM cells of one row, by column letter. Formulas only where every column they use exists."""
     section = r.kind == "section"
     qty = r.qty if r.qty is not None else 0
     v: dict[str, object] = {
-        "unique_no": "", "parent_no": "", "cust_ref": r.client_ref, "item_brief": r.sb_brief,
+        "unique_no": "", "parent_no": "", "cust_ref": _ref_value(r.client_ref), "item_brief": r.sb_brief,
         "description": r.sb_description, "sales_item": "Y" if r.kind == "item" else "N",
         "cost_sheet_type": "Section" if section else r.work_type, "billable_qty": 0 if section else qty,
         "design_qty": r.design_qty or 0, "non_billable_qty": r.nb_qty or 0,

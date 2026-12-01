@@ -136,8 +136,9 @@ class ParsedBoq:
 def _s(v) -> str:
     if v is None:
         return ""
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
+    if isinstance(v, float):
+        # Float noise from Excel (1.2000000000000002) is read back as the number typed (1.2).
+        return str(int(v)) if v.is_integer() else f"{v:.12g}"
     return str(v).strip()
 
 
@@ -150,6 +151,56 @@ def _f(v) -> float:
 
 def derive_parent(unique_no: str) -> str:
     return unique_no.rsplit(".", 1)[0] if "." in unique_no else ""
+
+
+LETTER_REF_RE = re.compile(r"^[A-Z][.)]?$")
+
+
+def _number_by_order(rows: list[BoqRow]) -> None:
+    """Give every row of an unnumbered Sales BOM a dotted Unique No / ParentUniqueNo from row order.
+
+    Sections nest by their Cust Ref No. ("1" > "1.2"); a capital letter ("A") opens a top-level
+    group; an unnumbered section right below another section is a note of it, and one below a line
+    a note of the innermost numbered section. The first row, when it is a section, is the project
+    root. Lines sit under the innermost open section; components and other rows under the line
+    above them."""
+    stack: list[tuple[float, BoqRow]] = []  # open sections, outermost first
+    counts: dict[str, int] = {}
+    line: BoqRow | None = None
+    prev_section = False
+
+    def place(x: BoqRow, parent: BoqRow | None) -> None:
+        p = parent.unique_no if parent else ""
+        counts[p] = counts.get(p, 0) + 1
+        x.parent_no, x.unique_no = p, f"{p}.{counts[p]}" if p else str(counts[p])
+
+    for i, x in enumerate(rows):
+        section = x.sales_item != "Y" and "section" in (x.cost_sheet_type.lower(), x.uom.lower())
+        if section:
+            if i == 0:
+                level = -1.0
+            else:
+                lvl = _serial_level(x.cust_ref)
+                if lvl is not None:
+                    level = float(lvl)
+                elif LETTER_REF_RE.match(x.cust_ref.strip()):
+                    level = 0.0
+                elif prev_section and stack:
+                    level = stack[-1][0] + 0.5
+                else:
+                    level = max((lv for lv, _ in stack if lv.is_integer()), default=-1.0) + 0.5
+                while stack and stack[-1][0] >= level and stack[-1][0] > -1:
+                    stack.pop()
+            place(x, stack[-1][1] if stack else None)
+            stack.append((level, x))
+            line, prev_section = None, True
+            continue
+        prev_section = False
+        if x.sales_item == "Y":
+            place(x, stack[-1][1] if stack else None)
+            line = x
+        else:
+            place(x, line or (stack[-1][1] if stack else None))
 
 
 def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = None) -> ParsedBoq:
@@ -182,9 +233,16 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
     data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
     wb.close()
     learned = _learned_units(data, lambda v: at(v, "Qty UOM"), lambda v: at(v, "Billable Qty"))
+    # A working copy of the template: Kytes has not numbered it yet, so no row has a Unique No.
+    # Its hierarchy is then read from row order and Cust Ref No. (see _number_by_order).
+    by_order = not any(_s(at(v, "Unique No")) for v in data)
     for r, v in enumerate(data, start=header_row + 1):
         uno = _s(at(v, "Unique No"))
-        if not uno:
+        if not uno and by_order:
+            if not (_s(at(v, "Item Brief")) or _s(at(v, "Description")) or _s(at(v, "Item No."))
+                    or _s(at(v, "ClassName")) in CHILD_CLASSES):
+                continue  # an empty placeholder row of the template
+        elif not uno:
             if _s(at(v, "Item Brief")):
                 warnings.append(f"Row {r}: Item Brief present but Unique No is blank; row ignored")
             continue
@@ -197,6 +255,10 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
             class_name=_s(at(v, "ClassName")), item_no=_s(at(v, "Item No.")),
             **_unit_qty(at(v, "Qty UOM"), at(v, "Billable Qty"), learned),
         ))
+    if by_order and rows:
+        _number_by_order(rows)
+        warnings.append("Unique No is blank on every row (not yet numbered by Kytes); the BOQ hierarchy "
+                        "was read from row order and Cust Ref No.")
     warnings.extend(_unit_qty_warnings(rows))
 
     by_no: dict[str, BoqRow] = {}

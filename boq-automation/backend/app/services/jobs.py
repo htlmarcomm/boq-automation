@@ -288,12 +288,45 @@ def _carry_pool(db, job: ProcessingHistory) -> dict:
     old = db.scalars(select(BOQDescription).where(BOQDescription.job_id == job.carried_from_job_id)
                      .order_by(BOQDescription.row_number)).all()
     excluded = excluded_items(job.item_master_upload_id)
+    reviewed = _reviewed_lines(db, old)
     for d in old:
         if any(m.item_no in excluded for m in d.mappings):
             continue  # an excluded component is never carried forward; the line is matched afresh
+        if d.status in RETRY_STATUSES and d.id not in reviewed:
+            # A line the engine could not (fully) map and nobody has reviewed is matched again: the engine,
+            # the Item Master or the AI's availability may have changed since (an AI quota outage once left
+            # a whole run on rule matching). Fully mapped lines and every engineer's decision are kept.
+            continue
         if d.status not in ("mapped", "incomplete", "zero"):  # decided before matching; worked out again cheaply
             pool[projects.line_key(d)].append(d)
     return pool
+
+
+RETRY_STATUSES = ("unmatched", "partial")
+# Audit actions the app records by itself, not an engineer's review.
+_SYSTEM_ACTIONS = ("auto_approve", "carried_over", "regenerate")
+
+
+def _reviewed_lines(db, lines: list[BOQDescription]) -> set[int]:
+    """Ids of lines an engineer acted on: a component approved, added, replaced, removed or marked wrong, the
+    line edited or flagged, in this version or in the earlier version it was carried from."""
+    chain: dict[int, list[int]] = {}
+    for d in lines:
+        ids, cur, seen = [d.id], d.carried_from_id, {d.id}
+        while cur and cur not in seen:
+            seen.add(cur)
+            ids.append(cur)
+            cur = db.scalar(select(BOQDescription.carried_from_id).where(BOQDescription.id == cur))
+        chain[d.id] = ids
+    every = {i for ids in chain.values() for i in ids}
+    acted = set(db.scalars(select(MappingApproval.description_id).where(
+        MappingApproval.description_id.in_(every), MappingApproval.action.not_in(_SYSTEM_ACTIONS))))
+    out = set()
+    for d in lines:
+        by_hand = any(m.source == "manual" or m.approval == "manual" or m.status == "incorrect" for m in d.mappings)
+        if by_hand or d.edits or d.flagged or acted & set(chain[d.id]):
+            out.add(d.id)
+    return out
 
 
 def _pause_requested(db, job_id: int) -> bool:

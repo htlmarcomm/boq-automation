@@ -506,17 +506,22 @@ def test_backfill_links_old_uploads_without_changing_them(admin):
         assert db.scalar(select(BOQProject.status).where(BOQProject.id == p.id)) == "in_progress"
 
 
-def test_identical_revision_matches_nothing_again(admin, master, gate, sample_boq):
-    """Re-uploading the same workbook keeps every line's components and decisions, zero-quantity
-    lines included, and sends nothing to the engine."""
+def test_identical_revision_rematches_only_unresolved_lines(admin, master, gate, sample_boq):
+    """Re-uploading the same workbook keeps every mapped line's components and decisions, zero-quantity
+    lines included. Only lines left unmatched or partly matched, and never reviewed, go to the engine again."""
     p = new_project(admin, "Same again", sample_boq.read_bytes(), "sample_boq.xlsm")
     j1 = finished(admin, start(admin, p, master)["id"])
+    unresolved = [d for d in descs(admin, j1["id"]) if d["status"] in ("unmatched", "partial")]
+    assert unresolved  # the sample BOQ has some, so the check below means something
+    reviewed = unresolved[0]
+    assert admin.post(f"/api/descriptions/{reviewed['id']}/flag", json={"note": "check"}).status_code == 200
     rev = admin.post(f"/api/projects/{p['id']}/versions", files={"file": ("again.xlsm", sample_boq.read_bytes())}).json()
     assert rev["change_summary"]["counts"]["unchanged"] == j1["total"]
     j2 = finished(admin, rev["started_job_id"], ("completed", "failed"))
-    assert j2["summary"]["revision"]["matched_again"] == 0
-    assert j2["summary"]["revision"]["carried_over"] == j1["summary"]["eligibility"]["eligible"]
-    assert gate.calls.get(j2["id"], 0) == 0
+    again = len(unresolved) - 1  # the reviewed one is kept
+    assert j2["summary"]["revision"]["matched_again"] == again
+    assert j2["summary"]["revision"]["carried_over"] == j1["summary"]["eligibility"]["eligible"] - again
+    assert gate.calls.get(j2["id"], 0) == again
 
 
 # ---- deleting a BOQ uploaded by mistake ----

@@ -1,0 +1,48 @@
+# BOQ website on one Oracle Cloud server. Run from this folder:  docker compose up -d --build
+#   app   - the website; database and files in /srv/boq/data on the server (never inside git)
+#   caddy - HTTPS with a free Let's Encrypt certificate for $DOMAIN, forwards to app
+# Settings come from oracle/.env (your PC's backend\.env plus DOMAIN; see README.md).
+name: boq
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: oracle/Dockerfile
+    image: boq-app:latest
+    restart: unless-stopped
+    env_file: .env
+    # Fixed for the server; these win over the same names in .env.
+    environment:
+      DATABASE_URL: sqlite:///./data/boq.db
+      STORAGE_DIR: ./data/storage
+      AUTH_COOKIE_SECURE: "true"
+      CORS_ORIGINS: https://${DOMAIN:?Set DOMAIN in oracle/.env}
+    volumes:
+      - /srv/boq/data:/app/backend/data
+    expose: ["8000"]          # not published: only Caddy reaches it
+    stop_grace_period: 30s
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # the HTTPS certificate; keep this volume
+      - caddy_config:/config
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -117,7 +117,9 @@ def strip_activity(text: str) -> str:
 
 # Words that say a line is "work" without naming what it is done to ("charges", "works", "labour").
 GENERIC_WORK_WORDS = {"CHARGE", "COST", "WORK", "LABOUR", "LABOR", "JOB", "SERVICE", "RATE", "PROVISION",
-                      "ARRANGEMENT", "ITEM", "ACTIVITY"}
+                      "ARRANGEMENT", "ITEM", "ACTIVITY",
+                      # "Full set of MERV 8 filters": the quantity wording, not the item
+                      "FULL", "SET", "LOT", "COMPLETE"}
 _SPLIT_RE = re.compile(r"\b(?:FOR|OF|TO|FROM|AT|ON)\b")
 
 
@@ -146,7 +148,13 @@ def lead_sentence(text: str) -> str:
     return text
 
 
-NOTE_RE = re.compile(r"\b(?:SHALL|SHOULD|MUST|TO BE|WILL BE|IN ACCORDANCE|AS PER)\b")
+# "As per above item / as per drawings" is how item headings point at a drawing, not a note.
+NOTE_RE = re.compile(r"\b(?:SHALL|SHOULD|MUST|TO BE|WILL BE)\b")
+# A heading that only describes how the items below are made ("In extruded aluminium construction, powder
+# coated. One way / 2 way fixed deflection"): the item itself is named by the heading above it.
+DESCRIPTION_OPENING_RE = re.compile(r"^\W*(?:IN\s+(?:EXTRUDED|ALUMINIUM|ALUMINUM|GI|G\s?I|MS|SS|STEEL|COPPER|PVC|CPVC|HDPE)\b"
+                                    r"|MADE (?:OF|FROM|OUT OF)\b|CONSTRUCTED\b|CONSTRUCTION\b|FINISH(?:ED)?\b)")
+OWN_NOTE_OPENING_RE = re.compile(r"^\W*(?:THE|EACH|ALL|ANY|EVERY|THESE|THIS|IT|THEY)\b")
 NOTE_OPENING_RE = re.compile(r"^\W*(?:[A-Z]{1,4}\)\s*)?(?:SUPPLY|SUPPLYING|INSTALLATION|PROVIDING|PROVISION|SITC|DESIGN|"
                              r"FABRICATION|LIFTING|DISMANTLING|TESTING)\b")
 
@@ -157,6 +165,8 @@ def is_note(heading: str) -> bool:
     # Only the first sentence counts: "Drain piping in CPVC with all fittings... The piping shall be
     # insulated..." names its item first and adds its specification after.
     lead = lead_sentence(heading)
+    if DESCRIPTION_OPENING_RE.match(lead):
+        return True
     return bool(NOTE_RE.search(lead)) and len(tokens(lead)) >= 6 and not NOTE_OPENING_RE.match(lead)
 
 
@@ -183,12 +193,18 @@ def _fold_specs(head: str, extras: list[tuple[str, str]]) -> tuple[str, list[tup
 
 def _names_no_component(own_head: str, attrs: Attrs) -> bool:
     """True for "18 HP (Top Discharge) for 5th floor" or "Capacity: 2.6 TR": a specification
-    whose subject is the heading above it, even though it carries a few words of its own."""
-    if not (attrs.capacity or attrs.models or attrs.sizes):
+    whose subject is the heading above it, even though it carries a few words of its own
+    ("Plant Room 15 mm thick" under "Duct acoustical insulation")."""
+    # A thickness alone ("Plant Room 15 mm thick") points at the heading; with a gauge or material
+    # ("0.63 mm (24 SWG) GSS ducting") the line names its own item.
+    thickness_only = bool(attrs.thickness) and not (attrs.gauge or attrs.materials)
+    if not (attrs.capacity or attrs.models or attrs.sizes or thickness_only):
         return False
     words = [t for t in head_noun_tokens(strip_activity(own_head)) if not t[0].isdigit()
              and t not in NOISE_WORDS and t not in attrs.models]
     if set(words) & EQUIPMENT_NOUNS or attrs.forms or attrs.sides:
+        return False
+    if words and attrs.gauge:  # "0.63 mm (24 SWG) GSS ducting": a sheet gauge names its own item
         return False
     # "MS stand for 18 HP VRV ODU", "Gas charging R-410 for 18 HP system": the words before "for"
     # name the component; the capacity belongs to the equipment it serves, not to a heading above.
@@ -283,9 +299,14 @@ def head_noun_tokens(subject: str) -> list[str]:
     return [w for w in words if w not in SPEC_UNIT_WORDS]
 
 
+# Words that only say which dimension a figure is: "1800 x 450 mm wide", "9 mm thk.", "300 x 300 (Neck size)".
+SIZE_ONLY_WORDS = DIMENSION_WORDS | {"X", "THK", "HT", "NECK", "SIZE", "DIA", "OD", "ID", "MIN", "MINIMUM", "MAX",
+                                     "MAXIMUM", "NOMINAL", "SWG", "GAUGE", "G", "SQ", "L", "W", "H", "D"}
+
+
 def _is_spec_only(own: str) -> bool:
-    """True for lines like '40mm' or '11.0 Tr' that carry no component words themselves."""
-    return not tokens(re.sub(r"\d+(\.\d+)?\s*[A-Z]{0,3}\b", " ", own))
+    """True for lines like '40mm', '11.0 Tr' or '1800 x 450 mm wide' that carry no component words themselves."""
+    return not [t for t in tokens(re.sub(r"\d+(\.\d+)?\s*[A-Z]{0,3}\b", " ", own)) if t not in SIZE_ONLY_WORDS]
 
 
 # Words that make a line's own item a piece of equipment, so a heading's unit type and capacity apply to it.
@@ -364,10 +385,21 @@ def build_requirement(line: SalesLine) -> Requirement:
     # "SITC of the above", "Supply of equipment": the line names no equipment or system of its own.
     generic = not spec_only and not (attrs_own.models or attrs_own.capacity or attrs_own.sizes or attrs_own.dims)         and names_no_object(head_noun_tokens(strip_activity(own_head)))
     parent = item_ctx[0] if item_ctx else ""
-    own_object = not (parent and (spec_only or generic or attrs_own.models or _names_no_component(own_head, attrs_own)))
+    # "The torque rating of the actuator shall exceed ...", "Each FSD shall be supplied with ...": a
+    # specification note priced as its own line. The item is the heading's; the note only qualifies it.
+    # Only a line that opens like a note: "Full set of MERV filters ... to be installed after flush out"
+    # still names its own item.
+    own_note = bool(ctx) and bool(OWN_NOTE_OPENING_RE.match(own_head)) and bool(NOTE_RE.search(lead_sentence(own_head)))
+    if own_note:  # the heading right above, even one worded as a specification ("Motorised actuator ... shall")
+        parent = ctx[0]
+    own_object = not (parent and (spec_only or generic or own_note or attrs_own.models
+                                  or _names_no_component(own_head, attrs_own)))
     if not own_object:
-        parent_head, parent_extras = _fold_specs(*split_clauses_typed(parent))
-        head = f"{strip_activity(parent_head)} {strip_activity(own_head)}".strip()
+        # A long specification paragraph as heading: its first sentence names the item
+        # ("Ventilation & exhaust fans. All fans to have TEFC motors ...").
+        parent_head, parent_extras = _fold_specs(*split_clauses_typed(lead_sentence(parent)))
+        own_part = "" if own_note else strip_activity(own_head)
+        head = f"{strip_activity(parent_head)} {own_part}".strip()
         # A heading's accessories ("...; with thermostat") describe the whole group of units
         # below it, not a further component on each capacity line: optional candidates only.
         extras = [("included", e) for _, e in parent_extras] + own_extras
@@ -377,6 +409,11 @@ def build_requirement(line: SalesLine) -> Requirement:
         split = split_work_target(lead)
         if split:
             head = split[0]
+            # "Charges for duct leak pressure testing for 50 ...": the charges are not the item.
+            words = head.split()
+            while len(words) > 1 and words[0] in GENERIC_WORK_WORDS | {"CHARGES", "WORKS", "NEW", "FOR", "OF"}:
+                words.pop(0)
+            head = " ".join(words)
         else:  # "Installation charges of new 18 HP ODU": "charges" and "new" say nothing about the item
             words = [w for w in head.split() if w not in GENERIC_WORK_WORDS | {"CHARGES", "WORKS", "NEW"}]
             if words and len(words) < len(head.split()):

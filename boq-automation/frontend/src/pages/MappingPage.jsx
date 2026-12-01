@@ -353,7 +353,10 @@ export default function MappingPage() {
           {showAll ? "Hide lines outside this run's scope" : `Show ${hidden} line${hidden > 1 ? "s" : ""} out of scope or already mapped`}
         </button>
       )}
-      {!running && job.status === "completed" && scoped.length === 0 && (
+      {!running && job.status === "completed" && descs.length === 0 && (
+        <Empty title="No BOQ items found" text="No BOQ line could be read from this worksheet. Check that it has Sales Item = Y rows with an Item Brief or Description, then upload it again." />
+      )}
+      {!running && job.status === "completed" && descs.length > 0 && scoped.length === 0 && (
         <Empty title="Nothing to map in this scope" text="Every line in this BOQ is outside the selected Cost Sheet Types or already has components. Start a new run with a different scope." />
       )}
 

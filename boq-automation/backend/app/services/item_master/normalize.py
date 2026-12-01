@@ -35,10 +35,15 @@ PHRASES: list[tuple[str, str]] = [
     (r"\bINTALL?ATION\b|\bINISTALL?ATION\b|\bINSATLL?ATION\b|\bINSTALLATIO\b|\bINSTALLAION\b|\bINSTLL?ATION\b",
      "INSTALLATION"),
     (r"\bINSTALLING\b|\bINSTALLED\b", "INSTALLATION"),
+    (r"\bSUPP?Y\b|\bSUPLLY\b|\bSUUPLY\b", "SUPPLY"),  # "Suppy and installation of ..." (client BOQs)
     # One product written as one word or two: BOQs say "Aircurtain", "Refnuts", "Multikit".
     (r"\bAIR[- ]?CURTAINS?\b", "AIR CURTAIN"),
     (r"\bREF[- ]?N[EU]TS?\b", "REFNET"),
     (r"\bMULTI[- ]?KITS?\b", "MULTIKIT"),
+    # Plurals of acronyms ("DDCs for AHU", "IDUs"): too short for the plural rule in tokens().
+    (r"\b(DDC|IDU|ODU|AHU|FCU|VAV|HRV|ERV|VFD|MCB|MCCB|ELCB|RCCB|PCB)'?S\b", r"\1"),
+    (r"\bCABLE RACKS?\b", "CABLE TRAY"),
+    (r"\bCONTINOUS\b|\bCONTINUOS\b|\bCONTINIOUS\b", "CONTINUOUS"),  # "perforated type cable rack system": a cable tray
     (r"\bFIXING\b|\bERECTION\b|\bMOUNTING\b", "INSTALLATION"),
     (r"\bPIPING\b|\bPIPES\b|\bPIPEWORK\b", "PIPE"),
     (r"\bDUCTING\b|\bDUCTWORK\b", "DUCT"),
@@ -418,6 +423,11 @@ def joined_models(text: str) -> dict[str, set[str]]:
     return out
 
 
+HEIGHT_RE = re.compile(r"\b(?:HEIGHT|HT)\b\.?\s*(?:OF\s+)?\d+(?:\.\d+)?\s*MM\b")
+VAV_RE = re.compile(r"\bVAV\b|\bVARIABLE AIR VOLUME\b")
+AIRFLOW_RANGE_RE = re.compile(r"(?<![\d.X])(\d{2,4})\s*-\s*(\d{3,5})(?![\d.]|\s*MM\b)")
+
+
 def extract_attrs(text: str) -> Attrs:
     t = canon(text)
     a = Attrs()
@@ -429,6 +439,8 @@ def extract_attrs(text: str) -> Attrs:
             a.thickness.add(float(m.group(1)))
             t_dims = t_dims[:m.start()] + " " * (m.end() - m.start()) + t_dims[m.end():]
     t_dims = re.sub(r"\s[X*]\s*$|\s[X*](?=\s{3,})", " ", t_dims)
+    # "Minimum VAV height 150mm": a height, never a diameter.
+    t_dims = HEIGHT_RE.sub(lambda m: " " * len(m.group(0)), t_dims)
     dims_spans = []
     for m in DIM_RE.finditer(t_dims):
         vals = tuple(sorted(float(x) for x in m.groups() if x))
@@ -473,6 +485,9 @@ def extract_attrs(text: str) -> Attrs:
     a.core.update(float(x) for x in CORE_RE.findall(t))
     a.gauge.update(int(x) for x in GAUGE_RE.findall(t) if 10 <= int(x) <= 30)
     a.models = extract_models(t)
+    if VAV_RE.search(t):
+        # VAV boxes are sold by their airflow range: "VAV 70-360", "OVAL VAV BOX 290 - 1450".
+        a.models |= {f"{int(x)}-{int(y)}" for x, y in AIRFLOW_RANGE_RE.findall(t) if int(x) < int(y)}
     a.brands = {b for b in BRANDS if re.search(rf"\b{b}\b", t)}
     if re.search(r"\bBLUE STAR\b", t):
         a.brands.add("BLUESTAR")

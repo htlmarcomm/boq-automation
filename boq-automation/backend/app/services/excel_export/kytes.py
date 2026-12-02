@@ -290,6 +290,59 @@ class LineData:
     pending: int
 
 
+TYPE_ORDER = ("highside supply", "lowside supply", "highside installation", "lowside installation")
+
+
+def _type_rank(cost_sheet_type: str) -> int:
+    """Order of a component under its BOQ item: high side supply, low side supply, high side
+    installation, low side installation; any other type after them (the sort is stable)."""
+    t = " ".join((cost_sheet_type or "").lower().split())
+    return TYPE_ORDER.index(t) if t in TYPE_ORDER else len(TYPE_ORDER)
+
+
+def _order_items_by_type(rows: list[KRow]) -> None:
+    """Within a heading, run of consecutive BOQ items (each with its components) is put in the order
+    Highside Supply, Lowside Supply, Highside Installation, Lowside Installation. An item ranks by its
+    best-ranked component (its own Cost Sheet Type when it has none); the sort is stable, headings
+    never move and no item leaves its heading. Rows are modified in place."""
+    n = len(rows)
+    blocks: list[tuple[int, int]] = []  # (start, end) of each item with its components
+    i = 0
+    while i < n:
+        j = i + 1
+        if rows[i].kind == "item":
+            while j < n and rows[j].kind == "component" and rows[j].parent == i:
+                j += 1
+        blocks.append((i, j))
+        i = j
+
+    def rank(b: tuple[int, int]) -> int:
+        comps = [_type_rank(r.work_type) for r in rows[b[0] + 1:b[1]]]
+        return min(comps) if comps else _type_rank(rows[b[0]].work_type)
+
+    order: list[tuple[int, int]] = []
+    k = 0
+    while k < len(blocks):
+        if rows[blocks[k][0]].kind != "item":
+            order.append(blocks[k])
+            k += 1
+            continue
+        run = [blocks[k]]
+        k += 1
+        while k < len(blocks) and rows[blocks[k][0]].kind == "item" and rows[blocks[k][0]].parent == rows[run[0][0]].parent:
+            run.append(blocks[k])
+            k += 1
+        order.extend(sorted(run, key=rank))
+    new_index = {}
+    for s, e in order:
+        for old in range(s, e):
+            new_index[old] = len(new_index)
+    old_rows = list(rows)
+    rows[:] = [dataclasses.replace(old_rows[old], parent=None if old_rows[old].parent is None
+                                   else new_index[old_rows[old].parent])
+               for s, e in order for old in range(s, e)]
+
+
 def _extra_cells(path: str | Path, sheet: str, header_row: int, layout: dict | None) -> dict[int, dict]:
     """Per sheet row: rate, remarks, payment term, when the BOQ has those columns."""
     wb = open_values(path)
@@ -418,6 +471,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                              uom=item.uom, cost=m["cost"] if m["cost"] and m["cost"] > 0 else 0,
                              item_no=m["item_no"], class_name=m["class_name"], sb_brief=_clean(m["item_brief"]),
                              sb_description=item.text, line_row=line.row.row))
+        kids.sort(key=lambda k: _type_rank(k.work_type))
         rows.extend(kids)
         r = line.row.row
         if plan is None:
@@ -477,6 +531,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         rows.append(item)
         add_line_components(line, index_of[x.row], data, item)
 
+    _order_items_by_type(rows)
     if plan is not None and split_lines:
         rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines})
     numbering = _number(rows, project_name, generic, parsed, line_rows)
@@ -1086,7 +1141,8 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
                 err(f"BOQ row {line.row.row}: an item is not in its location's group")
         elif len(copies) != 1:
             err(f"BOQ row {line.row.row} is written {len(copies)} times")
-        want_existing = [c.item_no for c in line.children]
+        ordered_children = sorted(line.children, key=lambda c: _type_rank(c.cost_sheet_type))
+        want_existing = [c.item_no for c in ordered_children]
         want_approved = sorted(set(m["item_no"] for m in (d.approved if d else [])))
         for at in copies:
             k = rows[at]
@@ -1094,7 +1150,7 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
             got_existing = [r for r in kids if r.origin == "existing"]
             if [r.item_no for r in got_existing] != want_existing:
                 err(f"BOQ row {line.row.row}: components already in the BOQ are not all kept")
-            for c, r in zip(line.children, got_existing):
+            for c, r in zip(ordered_children, got_existing):
                 if not generic and c.qty_state in ("valid", "zero") and not _same(r.qty, _num(c.billable_qty)):
                     err(f"BOQ row {c.row}: quantity of component {c.item_no} changed")
             if sorted(r.item_no for r in kids if r.origin == "approved") != want_approved:

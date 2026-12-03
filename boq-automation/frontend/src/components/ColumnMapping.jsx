@@ -37,6 +37,36 @@ export function layoutOf(u) {
   return u?.sheets.find((s) => s.name === u.selected_sheet)?.layout;
 }
 
+// "Chillers, Sheet1 (Ducting)": each worksheet, with its category when the name differs from it.
+function sheetList(lay) {
+  const key = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/s$/, "");
+  return (lay.combined_from ?? []).map((n) => {
+    const c = lay.categories?.[n];
+    return c && key(c) !== key(n) ? `${n} (${c})` : n;
+  }).join(", ");
+}
+
+// Worksheets of a client BOQ that are not being processed, each with the reason.
+export function SkippedSheets({ upload, onEdit }) {
+  const lay = layoutOf(upload);
+  if (!lay || lay.format !== "generic") return null;
+  const used = new Set(upload.selected_sheet === COMBINED ? lay.combined_from : [upload.selected_sheet]);
+  const left = upload.sheets.filter((s) => s.name !== COMBINED && !used.has(s.name) && s.review);
+  if (!left.length) return null;
+  const confirm = left.some((s) => s.review.confirm);
+  return (
+    <div className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${confirm ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+      <div className="flex items-center justify-between gap-3">
+        <span className="font-medium">{left.length} worksheet{left.length > 1 ? "s" : ""} not processed</span>
+        <button className="btn btn-ghost btn-sm whitespace-nowrap" onClick={onEdit}>Choose worksheets</button>
+      </div>
+      <ul className="mt-1 max-h-28 overflow-auto">
+        {left.map((s) => <li key={s.name}><span className="font-medium">{s.name}</span>: {s.review.relevant ? "Not chosen" : s.review.reason}</li>)}
+      </ul>
+    </div>
+  );
+}
+
 export function LayoutStatus({ upload, onEdit }) {
   const lay = layoutOf(upload);
   if (!lay) return null;
@@ -44,7 +74,7 @@ export function LayoutStatus({ upload, onEdit }) {
     return (
       <div className="flex items-center justify-between gap-3 text-[13px] text-slate-600">
         <span className="flex min-w-0 items-center gap-1.5"><CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
-          <span className="truncate">{lay.combined_from?.length} worksheets, one below the other: {lay.combined_from?.join(", ")}</span></span>
+          <span className="line-clamp-3">{lay.combined_from?.length} worksheets processed together: {sheetList(lay)}</span></span>
         <button className="btn btn-ghost btn-sm" onClick={onEdit}>Worksheets</button>
       </div>
     );

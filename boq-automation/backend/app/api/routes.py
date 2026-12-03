@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
@@ -10,7 +10,7 @@ from app.api.deps import (
     boq_for, can, can_open_boq, can_open_project, current_user, description_for, export_for, job_for, mapping_for,
     project_for, require, visible_project_ids,
 )
-from app.api.files import read_excel, store_boq
+from app.api.files import read_excel, require_project_type, store_boq
 from app.core.config import get_settings
 from app.core.cost_sheets import REGISTRY
 from app.database.session import get_db
@@ -111,12 +111,14 @@ def options():
 
 # ---- uploads ----
 @router.post("/uploads/boq", response_model=s.BOQUploadOut)
-async def upload_boq(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require("boq:upload"))):
+async def upload_boq(file: UploadFile = File(...), project_type: str = Form(""), db: Session = Depends(get_db),
+                     user: User = Depends(require("boq:upload"))):
     """Upload a BOQ: every upload becomes a project of its own (version 1). To add a version to
     an existing project use POST /api/projects/{id}/versions."""
     content, name = await _read_excel(file, (".xlsx", ".xlsm"))
-    row = store_boq(db, content, name, user.id)
-    p = projects.create(db, projects.default_name(name), "", user.id)
+    kind = require_project_type(project_type)
+    row = store_boq(db, content, name, user.id, kind)
+    p = projects.create(db, projects.default_name(name), "", user.id, kind)
     projects.attach_upload(db, p, row, user.id)
     db.commit()
     return row
@@ -254,7 +256,8 @@ def combine_boq_sheets(uid: int, body: CombineIn, db: Session = Depends(get_db),
     try:
         layout = combine_sheets(row.stored_path, [by_name.get(n) or {"name": n} for n in names],
                                 jobs.sheet_path(row, COMBINED_SHEET) if COMBINED_SHEET in by_name
-                                else Path(row.stored_path).parent / COMBINED_FILE)
+                                else Path(row.stored_path).parent / COMBINED_FILE,
+                                project.project_type if project else "")
     except WorkbookError as e:
         raise HTTPException(422, str(e))
     entry = combined_entry(layout)
@@ -399,6 +402,8 @@ def create_job(body: s.JobCreate, db: Session = Depends(get_db), user: User = De
         projects.ensure_editable(project)
     except projects.ProjectLocked as e:
         raise HTTPException(409, str(e))
+    if not project.project_type:
+        raise HTTPException(409, "Select the project type (HVAC or MEP) on the Setup tab first.")
     if project.current_upload_id != boq.id:
         raise HTTPException(409, f"This is not the project's current BOQ version. Open version "
                                  f"{db.get(BOQUpload, project.current_upload_id).version} instead.")

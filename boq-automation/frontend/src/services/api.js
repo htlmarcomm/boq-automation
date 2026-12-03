@@ -81,9 +81,10 @@ async function download(url, fallbackName) {
   setTimeout(() => URL.revokeObjectURL(href), 10000);
 }
 
-function upload(url, file, onProgress = () => {}, method = "post") {
+function upload(url, file, onProgress = () => {}, method = "post", fields = {}) {
   const form = new FormData();
   form.append("file", file);
+  Object.entries(fields).forEach(([k, v]) => { if (v) form.append(k, v); });
   return http[method](url, form, {
     onUploadProgress: (ev) => onProgress(Math.round((ev.loaded / (ev.total ?? ev.loaded)) * 100)),
   }).then((r) => r.data);
@@ -95,7 +96,7 @@ export const api = {
   progress: (boq, master, job) => get("/progress", { boq: boq ?? undefined, master: master ?? undefined, job: job ?? undefined }),
 
   boqUploads: (projectId) => get("/uploads/boq", { project_id: projectId ?? undefined }),
-  uploadBoq: (f, p) => upload("/uploads/boq", f, p),
+  uploadBoq: (f, p, project_type) => upload("/uploads/boq", f, p, "post", { project_type }),
   boqPreview: (id, sheet) => get(`/uploads/boq/${id}/preview`, { sheet }),
 
   boqLayout: (id, sheet, header_row) =>
@@ -141,10 +142,11 @@ export const api = {
 
   projects: (params) => get("/projects", params),
   project: (id) => get(`/projects/${id}`),
-  createProject: ({ name, client_name, file }, onProgress = () => {}) => {
+  createProject: ({ name, client_name, project_type, file }, onProgress = () => {}) => {
     const form = new FormData();
     form.append("name", name ?? "");
     form.append("client_name", client_name ?? "");
+    form.append("project_type", project_type ?? "");
     if (file) form.append("file", file);
     return http.post("/projects", form, {
       onUploadProgress: (ev) => onProgress(Math.round((ev.loaded / (ev.total ?? ev.loaded)) * 100)),
@@ -158,7 +160,7 @@ export const api = {
   pauseProject: (id) => post(`/projects/${id}/pause`),
   resumeProject: (id) => post(`/projects/${id}/resume`),
   versions: (id) => get(`/projects/${id}/versions`),
-  uploadRevision: (id, f, p) => upload(`/projects/${id}/versions`, f, p),
+  uploadRevision: (id, f, p, project_type) => upload(`/projects/${id}/versions`, f, p, "post", { project_type }),
   downloadVersion: (id, version, filename) => download(`/projects/${id}/versions/${version}/file`, filename),
   compareVersions: (id, from_version, to_version) => get(`/projects/${id}/compare`, { from_version, to_version }),
   projectHistory: (id) => get(`/projects/${id}/history`),

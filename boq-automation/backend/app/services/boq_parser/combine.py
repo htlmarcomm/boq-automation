@@ -8,18 +8,31 @@ A new workbook is written next to the upload with one worksheet, COMBINED_SHEET:
   per sheet     a group row holding the sheet's name (the top-level heading of everything under it),
                 then the sheet's rows below its own heading row, cell for cell in each role's column
 
+Sheets of one category (categories.py) are placed together; the final BOQ heads each category.
+Floor / level quantities keep a column per location, and the quantity column holds each item's total.
+
+A newly uploaded client BOQ has all its relevant sheets combined without being asked (see
+review_sheets and auto_combine); every sheet left out is recorded with the reason.
+
 The original file is never changed. Everything downstream (matching, review, the Kytes export)
 reads the combined worksheet like any generic BOQ: parse_generic treats a group row as a heading
 above every heading of that sheet, so each sheet becomes one section of the final BOQ.
 """
 from __future__ import annotations
 
+import logging
+import re
 from pathlib import Path
 
 import openpyxl
 
+from app.services.boq_parser.categories import categorise
 from app.services.boq_parser.layout import ROLES, norm_header, validate_layout
+from app.services.boq_parser.locations import find_plan
+from app.services.boq_parser.parser import parse_boq
 from app.services.excel_processor.workbook import WorkbookError, open_values
+
+log = logging.getLogger(__name__)
 
 COMBINED_SHEET = "Combined BOQ"
 COMBINED_FILE = "combined_boq.xlsx"
@@ -36,6 +49,9 @@ EXTRA_HEADERS = {"remarks": ("Remarks", {"remarks", "remark", "notes", "note", "
                  "non_billable_qty": ("Non Billable Qty", {"non billable qty"})}
 GROUP_HEADER = "Source Sheet"
 ROW_HEADER = "Source Row"
+# Sheets that restate or accompany the BOQ: combining them would count the scope twice.
+NOT_SCOPE = re.compile(r"\b(summary|abstract|recap\w*|cover|index|contents|instructions?|terms|conditions|"
+                       r"(make|vendor)s?\s*list|list\s*of\s*(approved\s*)?(makes|vendors)|approved\s*makes)\b", re.I)
 
 
 def sheet_problems(entry: dict | None, name: str) -> list[str]:
@@ -52,9 +68,66 @@ def sheet_problems(entry: dict | None, name: str) -> list[str]:
     return [f"{name}: {p}" for p in validate_layout(layout)]
 
 
-def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path) -> dict:
-    """Write the combined workbook. entries: upload.sheets entries, in the order wanted.
-    Returns the layout of the combined worksheet."""
+def review_sheets(path: str | Path, entries: list[dict]) -> list[dict]:
+    """Which worksheets of a client BOQ hold scope of their own. Returns the entries, each with
+    "review": {"relevant", "reason", "confirm"}; confirm marks a sheet that looks like a BOQ but
+    whose columns an engineer has to confirm before it can be read."""
+    out = []
+    for e in entries:
+        lay = e.get("layout") or {}
+        cols = lay.get("columns") or {}
+        relevant, confirm, reason = False, False, ""
+        if e.get("combined_from"):
+            out.append(e)
+            continue
+        if lay.get("format") != "generic":
+            reason = "Sales BOM template"
+        elif e.get("state", "visible") != "visible":
+            reason = "Hidden sheet"
+        elif NOT_SCOPE.search(e["name"].replace("_", " ")):
+            reason = "Looks like a summary or information sheet"
+        elif (e.get("rows") or 0) <= 1 or cols.get("description") is None or not lay.get("header_row"):
+            reason = "No BOQ table found"
+        elif cols.get("unit") is None and cols.get("quantity") is None:
+            reason = "No unit or quantity column"
+        elif lay.get("needs_mapping") or validate_layout(lay):
+            confirm, reason = True, "Confirm its columns to include it"
+        else:
+            try:
+                lines = parse_boq(path, e["name"], lay).lines
+            except WorkbookError as err:
+                lines, reason = [], str(err)
+            if any(l.row.uom or l.row.qty_state != "missing" for l in lines):
+                relevant = True
+            else:
+                reason = reason or "No BOQ items found"
+        out.append({**e, "review": {"relevant": relevant, "reason": reason, "confirm": confirm}})
+    return out
+
+
+def auto_combine(path: str | Path, sheets: list[dict], selected: str, project_type: str = "") -> tuple[list[dict], str]:
+    """The sheets entries and selected sheet of a newly stored workbook: every relevant sheet of a
+    client BOQ processed together. A workbook with a Sales BOM sheet is the company's own template
+    and is left as detected."""
+    if any(s.get("is_sales_bom") for s in sheets):
+        return sheets, selected
+    sheets = review_sheets(path, sheets)
+    relevant = [s for s in sheets if (s.get("review") or {}).get("relevant")]
+    if len(relevant) < 2:
+        if relevant and not any(s["name"] == selected for s in relevant):
+            selected = relevant[0]["name"]
+        return sheets, selected
+    try:
+        layout = combine_sheets(path, relevant, Path(path).parent / COMBINED_FILE, project_type)
+    except WorkbookError:
+        log.exception("The worksheets of %s could not be combined", Path(path).name)
+        return sheets, selected
+    return sheets + [combined_entry(layout)], COMBINED_SHEET
+
+
+def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, project_type: str = "") -> dict:
+    """Write the combined workbook. entries: upload.sheets entries, in the order wanted (sheets of
+    one category are brought together). Returns the layout of the combined worksheet."""
     if len(entries) < 2:
         raise WorkbookError("Choose at least two worksheets to combine.")
     problems = [p for e in entries for p in sheet_problems(e, e.get("name", "?"))]
@@ -79,19 +152,39 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path) 
                 if i is not None:
                     extra[key] = i
             data = list(ws.iter_rows(min_row=hr + 1, values_only=True))
-            sheets.append((e["name"], hr, role_cols, extra, data))
+            plan = None
+            if "quantity" in role_cols:
+                top = [list(x) for x in ws.iter_rows(min_row=1, max_row=hr + 1, values_only=True)]
+                plan, _ = find_plan(top, hr, role_cols["quantity"])
+            sheets.append((e["name"], hr, role_cols, extra, data, plan))
     finally:
         src.close()
     extras = [k for k in EXTRA_HEADERS if any(k in s[3] for s in sheets)]
 
-    headers = [ROLE_HEADERS[r] for r in roles] + [EXTRA_HEADERS[k][0] for k in extras] + [GROUP_HEADER, ROW_HEADER]
-    col = {name: i for i, name in enumerate(roles + extras + ["group", "source_row"])}
+    categories = {}
+    for name, _, role_cols, _, data, _ in sheets:
+        i = role_cols.get("description")
+        texts = [str(v[i]) for v in data if i is not None and i < len(v) and v[i] not in (None, "")]
+        categories[name] = categorise(name, texts, project_type)
+    first = {}
+    for n, s in enumerate(sheets):
+        first.setdefault(categories[s[0]], n)
+    sheets.sort(key=lambda s: first[categories[s[0]]])  # stable: one category's sheets keep their order
+
+    places: dict[str, str] = {}  # location name, case-folded -> as first written
+    for s in sheets:
+        for place in (s[5].names if s[5] else []):
+            places.setdefault(place.lower(), place)
+
+    headers = ([ROLE_HEADERS[r] for r in roles] + [EXTRA_HEADERS[k][0] for k in extras]
+               + [f"Location: {p}" for p in places.values()] + [GROUP_HEADER, ROW_HEADER])
+    col = {name: i for i, name in enumerate(roles + extras + [f"@{p}" for p in places] + ["group", "source_row"])}
     wb = openpyxl.Workbook()
     out = wb.active
     out.title = COMBINED_SHEET
     out.append(headers)
     written = 1
-    for name, hr, role_cols, extra, data in sheets:
+    for name, hr, role_cols, extra, data, plan in sheets:
         group = [None] * len(headers)
         group[col["description"]] = name
         group[col["group"]] = name
@@ -102,6 +195,16 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path) 
             for key, i in list(role_cols.items()) + list(extra.items()):
                 if key in col and i < len(v):
                     row[col[key]] = v[i]
+            if plan is not None:
+                for place in plan.locations:
+                    if place.column < len(v):
+                        row[col[f"@{place.name.lower()}"]] = v[place.column]
+                figures, _ = plan.figures(v)
+                if plan.total_column is None:  # no total column: the item's quantity is its locations' sum
+                    if figures:
+                        row[col["quantity"]] = sum(figures)
+                elif plan.total_column < len(v):
+                    row[col["quantity"]] = v[plan.total_column]
             if all(x in (None, "") for x in row):
                 continue
             row[col["source_row"]] = f"{name}!{r}"
@@ -110,10 +213,13 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path) 
     out.column_dimensions["B" if roles[0] == "serial" else "A"].width = 80
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
-    return {"format": "generic", "sheet": COMBINED_SHEET, "header_row": 1, "headers": headers,
-            "columns": {r: col[r] for r in roles} | {"group": col["group"]},
-            "confidence": "confirmed", "needs_mapping": False, "notes": [],
-            "combined_from": [s[0] for s in sheets], "rows": written}
+    layout = {"format": "generic", "sheet": COMBINED_SHEET, "header_row": 1, "headers": headers,
+              "columns": {r: col[r] for r in roles} | {"group": col["group"]},
+              "confidence": "confirmed", "needs_mapping": False, "notes": [],
+              "combined_from": [s[0] for s in sheets], "categories": categories, "rows": written}
+    if places:
+        layout["locations"] = [{"column": col[f"@{k}"], "name": p} for k, p in places.items()]
+    return layout
 
 
 def combined_entry(layout: dict) -> dict:

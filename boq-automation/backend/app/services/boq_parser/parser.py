@@ -15,7 +15,7 @@ import re
 
 from app.services.boq_parser.eligibility import quantity_state
 from app.services.boq_parser.layout import detect_layout, validate_layout
-from app.services.boq_parser.locations import find_plan
+from app.services.boq_parser.locations import Location, LocationPlan, find_plan
 from app.services.boq_parser.units import UnitQty, interpret, learnable_unit
 from app.services.excel_processor.workbook import BOQ_REQUIRED, WorkbookError, find_header, open_values
 
@@ -375,7 +375,10 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     # Floor / level / block quantities beside the quantity column (locations.py), read for every row of
     # the sheet so items of one level are found wherever they sit.
     plan = None
-    if has_qty and require_unit_qty:
+    if has_qty and require_unit_qty and layout.get("locations"):
+        # A combined BOQ names its location columns itself; its quantity column is each item's total.
+        plan = LocationPlan("", [Location(x["column"], x["name"]) for x in layout["locations"]], cols["quantity"])
+    elif has_qty and require_unit_qty:
         head = [list(x) for x in ws.iter_rows(min_row=1, max_row=header_row + 1, values_only=True)]
         plan, note = find_plan(head, header_row, cols["quantity"])
         if note:

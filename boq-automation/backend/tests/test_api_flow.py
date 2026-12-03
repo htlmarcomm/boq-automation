@@ -28,7 +28,7 @@ def wait(fn, done, timeout=120):
 
 @pytest.fixture(scope="module")
 def job(client, sample_boq, sample_master):
-    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}).json()
+    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}, data={"project_type": "HVAC"}).json()
     assert b["selected_sheet"] == "Sales BOM" and b["has_macros"]
     m = client.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
     wait(lambda: next(x for x in client.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
@@ -46,11 +46,11 @@ def desc(client, job, uno):
 
 
 def test_rejects_wrong_extension(client):
-    assert client.post("/api/uploads/boq", files={"file": ("a.txt", b"hello")}).status_code == 400
+    assert client.post("/api/uploads/boq", files={"file": ("a.txt", b"hello")}, data={"project_type": "HVAC"}).status_code == 400
 
 
 def test_rejects_corrupt_workbook(client):
-    assert client.post("/api/uploads/boq", files={"file": ("a.xlsx", b"PKnot really")}).status_code == 422
+    assert client.post("/api/uploads/boq", files={"file": ("a.xlsx", b"PKnot really")}, data={"project_type": "HVAC"}).status_code == 422
 
 
 def test_rejects_workbook_without_sales_bom_columns(client):
@@ -58,7 +58,7 @@ def test_rejects_workbook_without_sales_bom_columns(client):
     wb = openpyxl.Workbook()
     wb.active.append(["a", "b"])
     wb.save(buf)
-    assert client.post("/api/uploads/boq", files={"file": ("a.xlsx", buf.getvalue())}).status_code == 422
+    assert client.post("/api/uploads/boq", files={"file": ("a.xlsx", buf.getvalue())}, data={"project_type": "HVAC"}).status_code == 422
 
 
 def test_type_not_enabled_is_refused(client, job, monkeypatch):

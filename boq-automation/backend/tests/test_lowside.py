@@ -269,7 +269,7 @@ def test_lowside_export_inserts_typed_yellow_rows_below_parents(sample_master, t
         m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
         wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
              lambda r: r["status"] == "ready")
-        b = c.post("/api/uploads/boq", files={"file": ("lowside.xlsx", path.read_bytes())}).json()
+        b = c.post("/api/uploads/boq", files={"file": ("lowside.xlsx", path.read_bytes())}, data={"project_type": "HVAC"}).json()
         j = c.post("/api/jobs", json={"boq_upload_id": b["id"], "item_master_upload_id": m["id"], "cost_sheet_types": ALL})
         assert j.status_code == 200, j.text
         j = wait(lambda: c.get(f"/api/jobs/{j.json()['id']}").json(), lambda r: r["status"] in ("completed", "failed"))

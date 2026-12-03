@@ -8,7 +8,8 @@ import { useAuth } from "../context/AuthContext";
 import { useProject, useProjectPath } from "../context/ProjectContext";
 import { useProjectActions } from "../components/projectDialogs";
 import { ErrorNote, FileDrop, FileSummary, Guide, Modal, PageHeader, PreviewTable, Spinner } from "../components/ui";
-import ColumnMapping, { COMBINED, layoutOf, LayoutStatus, otherSheets } from "../components/ColumnMapping";
+import ColumnMapping, { COMBINED, layoutOf, LayoutStatus, otherSheets, SkippedSheets } from "../components/ColumnMapping";
+import ProjectType from "../components/ProjectType";
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 
@@ -54,6 +55,8 @@ export default function UploadPage() {
   const to = useProjectPath();
   const actions = useProjectActions(project, () => ctx?.refresh(), { withAccess: true });
   const canUpload = can("boq:upload");
+  const [picked, setPicked] = useState(""); // project type of an upload that has no project yet
+  const type = project ? project.project_type : picked;
   const canManageMaster = can("item_master:manage");
 
   const loadMasters = () => api.itemMasters().then(setMasters).catch((e) => setError(errorText(e)));
@@ -75,22 +78,29 @@ export default function UploadPage() {
     setBusy(kind); setError(null); setProgress(0);
     try {
       if (kind === "boq" && project) { // first workbook of a draft project
-        const p = await api.uploadRevision(project.id, f, setProgress);
+        const p = await api.uploadRevision(project.id, f, setProgress, type);
         await ctx.refresh();
         const u = (await api.boqUploads(project.id)).find((x) => x.id === p.current_upload_id);
         setBoqs(u ? [u] : []); setBoqId(p.current_upload_id);
         if (layoutOf(u)?.needs_mapping) { setMapping(true); notify(`${u.filename} uploaded. Please confirm its columns.`); }
         else notify(`${f.name} uploaded.`);
       } else if (kind === "boq") {
-        const u = await api.uploadBoq(f, setProgress);
+        const u = await api.uploadBoq(f, setProgress, type);
         setBoqs([u, ...boqs]); setBoqId(u.id);
         const lay = layoutOf(u);
         if (lay?.needs_mapping) { setMapping(true); notify(`${u.filename} uploaded. Please confirm its columns.`); }
-        else notify(`${u.filename} uploaded. Worksheet "${u.selected_sheet}" will be processed.`);
+        else notify(u.selected_sheet === COMBINED ? `${u.filename} uploaded. ${layoutOf(u).combined_from.length} worksheets will be processed together.`
+          : `${u.filename} uploaded. Worksheet "${u.selected_sheet}" will be processed.`);
       }
       setReplacing(null);
       refreshProgress();
     } catch (e) { setError(errorText(e)); } finally { setBusy(null); }
+  }
+
+  async function chooseType(t) {
+    if (!project) { setPicked(t); return; }
+    setError(null);
+    try { await api.editProject(project.id, { project_type: t }); await ctx.refresh(); } catch (e) { setError(errorText(e)); }
   }
 
   async function openPreview() {
@@ -99,7 +109,7 @@ export default function UploadPage() {
     try { setPreview(await api.boqPreview(boq.id, boq.selected_sheet)); } catch (e) { setError(errorText(e)); } finally { setPreviewing(false); }
   }
 
-  const ready = boq && !layoutOf(boq)?.needs_mapping && master?.status === "ready";
+  const ready = boq && (!project || type) && !layoutOf(boq)?.needs_mapping && master?.status === "ready";
   return (
     <>
       <PageHeader eyebrow={project ? undefined : "Step 1"} title={project ? "Setup" : "Upload files"} subtitle="Your originals are never modified; the app works on copies."
@@ -109,7 +119,8 @@ export default function UploadPage() {
       <ErrorNote text={error} />
 
       <div className="grid gap-5 lg:grid-cols-2">
-        <Panel icon={<FileSpreadsheet size={18} />} title="BOQ workbook" text="Any BOQ layout with a description column. Worksheet and columns are detected automatically.">
+        <Panel icon={<FileSpreadsheet size={18} />} title="BOQ workbook" text="Any BOQ layout with a description column. All relevant worksheets and their columns are detected automatically.">
+          {(project || !boq || replacing === "boq") ? <ProjectType value={type ?? ""} onChange={chooseType} disabled={!canUpload || busy === "boq" || project?.archived} /> : null}
           {boq && replacing !== "boq" ? (
             <>
               <FileSummary name={boq.filename} status={layoutOf(boq)?.needs_mapping ? "review" : "ready"}
@@ -119,6 +130,7 @@ export default function UploadPage() {
                     <button className="btn btn-ghost btn-sm" onClick={() => actions.open("revise")}>Upload revised BOQ</button>)
                   : <button className="btn btn-ghost btn-sm" onClick={() => setReplacing("boq")}>Change</button>} />
               <LayoutStatus upload={boq} onEdit={() => setMapping(true)} />
+              <SkippedSheets upload={boq} onEdit={() => setMapping("several")} />
               {boq.selected_sheet !== COMBINED && otherSheets(boq).length > 1 && (
                 <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-[13px] text-slate-600">
                   <span>This workbook has {otherSheets(boq).length} BOQ worksheets. Only “{boq.selected_sheet}” is processed.</span>
@@ -135,7 +147,7 @@ export default function UploadPage() {
             </>
           ) : (
             <>
-              {canUpload && <FileDrop accept=".xlsx,.xlsm" label="Drop the BOQ here, or browse" hint=".xlsx or .xlsm" busy={busy === "boq"} progress={progress} onFile={(f) => upload("boq", f)} />}
+              {canUpload && type && <FileDrop accept=".xlsx,.xlsm" label="Drop the BOQ here, or browse" hint=".xlsx or .xlsm" busy={busy === "boq"} progress={progress} onFile={(f) => upload("boq", f)} />}
               {!project && <Previous items={boqs} value={boqId} onPick={(id) => { setBoqId(id); setReplacing(null); }} label={(u) => `${u.filename} (#${u.id})`} />}
             </>
           )}

@@ -58,7 +58,7 @@ def test_same_file_is_stored_once_and_is_current(client, sample_master):
 
 def test_run_without_choosing_uses_the_current_item_master(client, sample_boq):
     cur = client.get("/api/item-master/current").json()
-    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}).json()
+    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}, data={"project_type": "HVAC"}).json()
     j = client.post("/api/jobs", json={"boq_upload_id": b["id"], "cost_sheet_types": ["Highside Supply"]})
     assert j.status_code == 200, j.text
     assert j.json()["item_master_upload_id"] == cur["id"]

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     aware, can, can_manage_project, current_user, project_for, require, visible_project_ids,
 )
-from app.api.files import read_excel, store_boq
+from app.api.files import read_excel, require_project_type, store_boq
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.tables import (
@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depe
 class ProjectEdit(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
     client_name: str | None = Field(None, max_length=200)
+    project_type: str | None = Field(None, max_length=8)
 
 
 class MemberIn(BaseModel):
@@ -60,7 +61,8 @@ def _assignees(db: Session, pids: list[int]) -> dict[int, list[dict]]:
 
 def _brief(p: BOQProject, user: User, assignees: list[dict], live: tuple[str, int] | None = None) -> dict:
     status, progress = live or (p.status, p.progress)
-    return {"id": p.id, "name": p.name, "client_name": p.client_name, "status": status, "progress": progress,
+    return {"id": p.id, "name": p.name, "client_name": p.client_name, "project_type": p.project_type or "",
+            "status": status, "progress": progress,
             "updated_at": aware(p.updated_at), "archived": p.archived_at is not None, "assignees": assignees,
             "current_upload_id": p.current_upload_id, "current_job_id": p.current_job_id,
             "can_manage": can_manage_project(user, p)}
@@ -142,14 +144,17 @@ def list_projects(q: str = "", status: str = "", limit: int = Query(200, le=1000
 
 @router.post("", status_code=201)
 async def create_project(name: str = Form("", max_length=200), client_name: str = Form("", max_length=200),
+                         project_type: str = Form("", max_length=8),
                          file: UploadFile | None = File(None), db: Session = Depends(get_db),
                          user: User = Depends(require("boq:upload"))):
     """A new project, normally with its BOQ workbook (version 1). Without a file it stays a draft."""
     upload = None
-    if file is not None and file.filename:
-        content, fname = await read_excel(file, (".xlsx", ".xlsm"))
-        upload = store_boq(db, content, fname, user.id)
-    p = projects.create(db, name or (projects.default_name(upload.filename) if upload else ""), client_name, user.id)
+    has_file = file is not None and bool(file.filename)
+    content, fname = await read_excel(file, (".xlsx", ".xlsm")) if has_file else (b"", "")
+    kind = require_project_type(project_type) if has_file or project_type else ""
+    if has_file:
+        upload = store_boq(db, content, fname, user.id, kind)
+    p = projects.create(db, name or (projects.default_name(upload.filename) if upload else ""), client_name, user.id, kind)
     if upload is not None:
         projects.attach_upload(db, p, upload, user.id)
     db.commit()
@@ -173,6 +178,11 @@ def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db), use
     if body.client_name is not None and body.client_name.strip() != (p.client_name or ""):
         changes.append("Client changed")
         p.client_name = body.client_name.strip()
+    if body.project_type is not None:
+        kind = require_project_type(body.project_type)
+        if kind != p.project_type:
+            changes.append(f"Project type set to {kind}")
+            p.project_type = kind
     if changes:
         projects.record(db, p, user.id, "; ".join(changes))
         p.updated_at = now()
@@ -341,13 +351,21 @@ def compare(pid: int, to_version: int | None = None, from_version: int | None = 
         raise HTTPException(422, f"These versions could not be compared: {e}")
 
 
-def _reuse_layout(prev: BOQUpload, new: BOQUpload) -> None:
-    """A revision normally keeps the worksheet and columns the engineer confirmed last time."""
+def _reuse_layout(prev: BOQUpload, new: BOQUpload, project_type: str = "") -> None:
+    """A revision normally keeps the worksheets and columns the engineer confirmed last time.
+    Worksheets the previous version did not have are processed with them."""
+    known = {s.get("name") for s in prev.sheets or []}
+    added = [s["name"] for s in new.sheets or []
+             if s.get("name") not in known and (s.get("review") or {}).get("relevant")]
     if prev.selected_sheet == COMBINED_SHEET:
-        _reuse_combination(prev, new)
+        entry = next((s for s in prev.sheets or [] if s.get("name") == COMBINED_SHEET), None)
+        _reuse_combination(prev, new, ((entry or {}).get("combined_from") or []) + added, project_type)
         return
     layout = jobs.boq_layout(prev, prev.selected_sheet)
     if not layout or not any(s.get("name") == prev.selected_sheet for s in new.sheets or []):
+        return
+    if added and layout.get("format") == "generic":
+        _reuse_combination(prev, new, [prev.selected_sheet, *added], project_type)
         return
     before = (copy.deepcopy(new.sheets), new.selected_sheet)
     sheets = [dict(s) for s in new.sheets]
@@ -362,34 +380,33 @@ def _reuse_layout(prev: BOQUpload, new: BOQUpload) -> None:
         new.sheets, new.selected_sheet = before
 
 
-def _reuse_combination(prev: BOQUpload, new: BOQUpload) -> None:
-    """A revision of a BOQ processed as several worksheets combined: combine the same worksheets,
-    with the columns confirmed last time, when the revision still has them all."""
-    entry = next((s for s in prev.sheets or [] if s.get("name") == COMBINED_SHEET), None)
-    names = (entry or {}).get("combined_from") or []
-    have = {s.get("name"): dict(s) for s in new.sheets or []}
-    if len(names) < 2 or any(n not in have for n in names):
+def _reuse_combination(prev: BOQUpload, new: BOQUpload, wanted: list[str], project_type: str) -> None:
+    """Combine these worksheets of a revision (those it still has), with the columns confirmed last time."""
+    have = {s.get("name"): dict(s) for s in new.sheets or [] if s.get("name") != COMBINED_SHEET}
+    names = [n for n in wanted if n in have]
+    if len(names) < 2:
         return
     for n in names:
         layout = jobs.boq_layout(prev, n)
-        if layout:
+        if layout and any(s.get("name") == n for s in prev.sheets or []):
             have[n]["layout"], have[n]["header_row"] = copy.deepcopy(layout), layout.get("header_row")
-    try:
-        layout = combine_sheets(new.stored_path, [have[n] for n in names], Path(new.stored_path).parent / COMBINED_FILE)
-    except WorkbookError:
-        return
     before = (copy.deepcopy(new.sheets), new.selected_sheet)
-    new.sheets = [have[s.get("name")] for s in new.sheets or []] + [combined_entry(layout)]
-    new.selected_sheet = COMBINED_SHEET
     try:
+        # Written to the same file as any combination made at upload; the entries below replace it.
+        layout = combine_sheets(new.stored_path, [have[n] for n in names],
+                                Path(new.stored_path).parent / COMBINED_FILE, project_type)
+        new.sheets = [have[s["name"]] for s in before[0] if s.get("name") in have] + [combined_entry(layout)]
+        new.selected_sheet = COMBINED_SHEET
         if not projects.parse_version(new).lines:
             raise ValueError("no lines")
     except Exception:
+        log.warning("The previous worksheets could not be combined for the revision", exc_info=True)
         new.sheets, new.selected_sheet = before
 
 
 @router.post("/{pid}/versions", status_code=201)
-async def upload_revision(pid: int, file: UploadFile = File(...), db: Session = Depends(get_db),
+async def upload_revision(pid: int, file: UploadFile = File(...), project_type: str = Form("", max_length=8),
+                          db: Session = Depends(get_db),
                           user: User = Depends(require("boq:upload"))):
     """Upload a revised BOQ as the next version. The earlier versions, their runs and every
     review decision are kept. When the columns are known, mapping starts straight away and
@@ -402,9 +419,12 @@ async def upload_revision(pid: int, file: UploadFile = File(...), db: Session = 
         raise HTTPException(409, "Mapping is running. Wait for it to finish, or pause the project, first.")
     content, name = await read_excel(file, (".xlsx", ".xlsm"))
     prev = projects.current_upload(db, p)
-    upload = store_boq(db, content, name, user.id)
+    # Chosen once per project; asked for here when the project does not have it yet.
+    kind = require_project_type(project_type or p.project_type)
+    p.project_type = kind
+    upload = store_boq(db, content, name, user.id, kind)
     if prev is not None:
-        _reuse_layout(prev, upload)
+        _reuse_layout(prev, upload, kind)
     projects.attach_upload(db, p, upload, user.id)
     if prev is not None:
         try:

@@ -254,7 +254,7 @@ def test_api_upload_map_run_and_export(tmp_path, sample_master):
     from tests.conftest import signed_in
     with TestClient(app) as c:
         signed_in(c)
-        b = c.post("/api/uploads/boq", files={"file": ("odd.xlsx", path.read_bytes())})
+        b = c.post("/api/uploads/boq", files={"file": ("odd.xlsx", path.read_bytes())}, data={"project_type": "HVAC"})
         assert b.status_code == 200, b.text
         b = b.json()
         lay = next(s for s in b["sheets"] if s["name"] == b["selected_sheet"])["layout"]
@@ -392,7 +392,7 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
     from tests.conftest import signed_in
     with TestClient(app) as c:
         signed_in(c)
-        b = c.post("/api/uploads/boq", files={"file": ("skip.xlsx", path.read_bytes())}).json()
+        b = c.post("/api/uploads/boq", files={"file": ("skip.xlsx", path.read_bytes())}, data={"project_type": "HVAC"}).json()
         m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
         wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
              lambda r: r["status"] == "ready")

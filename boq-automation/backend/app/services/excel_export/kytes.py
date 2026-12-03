@@ -29,6 +29,7 @@ from lxml import etree
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from app.core.config import get_settings
+from app.services.boq_parser.categories import same_name
 from app.services.boq_parser.layout import norm_header
 from app.services.boq_parser.parser import CHILD_CLASSES, ParsedBoq, component_class, derive_parent, parse_boq
 from app.services.excel_processor.ooxml import (
@@ -247,7 +248,7 @@ def match_uom(raw: str, allowed: list[str]) -> tuple[str, bool]:
 @dataclass
 class KRow:
     kind: str  # section | item | component
-    origin: str  # project | boq | existing | approved | location (a floor / level group heading)
+    origin: str  # project | boq | existing | approved | category | location (a floor / level group heading)
     text: str  # section text, item description, component description
     ref: str = ""
     parent: int | None = None  # index of the parent row
@@ -275,6 +276,7 @@ class KRow:
     line_row: int = 0  # for components: the sheet row of their BOQ item
     section_name: str = ""
     location: str = ""  # the floor / level group the row is written in ("" = not location-wise)
+    category: bool = False  # the heading of a category of a BOQ processed as several worksheets
 
 
 @dataclass
@@ -485,6 +487,24 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
             warnings_.append(f"BOQ row {r}: {plan.unsplit[r]}; it stays in its section with its total quantity, "
                              "not grouped by location. Review it.")
 
+    # Several worksheets processed together: each one's heading (a top-level row named after it) goes
+    # under its category's heading, or is that heading when it has the category's name and no other sheet.
+    categories = ((parsed.layout or {}).get("categories") or {}) if generic else {}
+    sheets_in = {c: list(categories.values()).count(c) for c in categories.values()}
+    open_category: tuple[str, int | None] = ("", None)
+
+    def category_of(x) -> tuple[int | None, bool]:
+        """(parent index, whether the sheet's own row is the category heading) of a worksheet row."""
+        nonlocal open_category
+        label = categories[x.description]
+        if sheets_in[label] == 1 and same_name(x.description, label):
+            return None, True
+        if open_category[0] != label:
+            open_category = (label, len(rows))
+            rows.append(KRow("section", "category", _clean(label), work_type="Section", sb_brief=_clean(label),
+                             sb_description=_clean(label), category=True))
+        return open_category[1], False
+
     for x in parsed.rows:
         line = line_rows.get(x.row) if x.sales_item == "Y" else None
         is_child = (not generic) and (x.class_name in CHILD_CLASSES or x.item_no)
@@ -497,11 +517,14 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         parent_index = kept_parent(x)
         if line is None:
             text = _clean(x.description or x.item_brief)
+            heads = False
+            if not x.parent_row and x.description in categories:
+                parent_index, heads = category_of(x)
             k = KRow("section", "boq", text, parent=parent_index, client_ref=x.cust_ref,
                      work_type="Section", sb_brief=text, sb_description=text, source_row=x.row,
                      item_type="" if generic else source_item_type(x.row),
                      source_ref=x.unique_no, remarks=remarks_of(x.row),
-                     payment_term=str((extra.get(x.row) or {}).get("payment_term") or ""))
+                     payment_term=str((extra.get(x.row) or {}).get("payment_term") or ""), category=heads)
             index_of[x.row] = len(rows)
             rows.append(k)
             continue
@@ -833,6 +856,9 @@ def super_parents(rows: list[KRow]) -> set[int]:
     out = set()
     for i, r in enumerate(rows):
         ref = num(r)
+        if r.category:  # the heading of a category of a multi-sheet BOQ
+            out.add(i)
+            continue
         if r.kind != "section" or not ref:
             continue
         parts = ref.split(".")
@@ -1217,6 +1243,7 @@ def summarise(tpl: Template, rows: list[KRow], output: str | Path, info: dict, r
         "sections": sum(1 for r in rows if r.kind == "section" and r.origin != "location"),
         "location_groups": sum(1 for r in rows if r.origin == "location"),
         "locations": info.get("locations", {}).get("names", []),
+        "categories": list(dict.fromkeys(r.text for r in rows if r.category)),
         "parent_items": sum(1 for r in rows if r.kind == "item"),
         "components": len(components),
         "components_existing": sum(1 for r in components if r.origin == "existing"),

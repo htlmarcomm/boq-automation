@@ -235,7 +235,7 @@ def test_end_to_end_an_interchanged_item_is_mapped_not_skipped(tmp_path, sample_
                header=("S.No", "Description", "Unit", "Qty"))
     with TestClient(app) as c:
         signed_in(c)
-        b = c.post("/api/uploads/boq", files={"file": ("e2e.xlsx", path.read_bytes())}).json()
+        b = c.post("/api/uploads/boq", files={"file": ("e2e.xlsx", path.read_bytes())}, data={"project_type": "HVAC"}).json()
         m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
         wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
              lambda r: r["status"] == "ready")

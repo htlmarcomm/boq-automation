@@ -4,6 +4,8 @@ Maps BOQ lines to Item Master components, learns from verified historical BOQs a
 
 Any BOQ layout is accepted: the company's Sales BOM template and client BOQs with their own sheet names, column names and column order. Only BOQ items with both a unit and a quantity are mapped; the rest are listed as `Skipped – Unit/Quantity Missing`. An item whose quantity or unit is 0 (`0`, `0.00`, `0 Qty`, `0 Unit`) is skipped entirely with status `zero`: it is not matched, gets no suggestions, never enters review and is not counted as a mapping failure.
 
+**Project type and worksheets.** HVAC or MEP is chosen before a BOQ is uploaded; mapping is the same for both. Every relevant worksheet of a client BOQ is processed together, and the final Kytes BOQ has a heading for each category, read from the sheet name and, for unnamed sheets such as `Sheet1`, from its contents. Hidden sheets, summaries, make lists and sheets without a BOQ table are left out, and sheets whose columns need confirming are listed on the Setup tab. A workbook with a Sales BOM sheet (the company template) is processed from that sheet as before.
+
 Technical documentation: [architecture](docs/PROJECT_ARCHITECTURE.md), [codebase guide](docs/CODEBASE_GUIDE.md), [AI mapping logic](docs/AI_MAPPING_LOGIC.md), [historical knowledge base](docs/HISTORICAL_KNOWLEDGE_BASE.md), [database schema](docs/DATABASE_SCHEMA.md), [API reference](docs/API_REFERENCE.md), [ingestion guide](docs/INGESTION_GUIDE.md), [changelog](docs/CHANGELOG.md).
 
 Read [docs/PHASE1_FINDINGS.md](docs/PHASE1_FINDINGS.md) first: it covers scope decisions the business needs to make. Accuracy results are in [docs/EVALUATION.md](docs/EVALUATION.md).

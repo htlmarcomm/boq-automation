@@ -94,7 +94,7 @@ export function ProjectOverview() {
   const next = nextStep(p);
   const job = p.current_job;
   const rows = [
-    ["Project ID", `#${p.id}`], ["Client", p.client_name || "—"], ["Created by", p.created_by || "—"],
+    ["Project ID", `#${p.id}`], ["Project type", p.project_type || "Not selected (choose it on Setup)"], ["Client", p.client_name || "—"], ["Created by", p.created_by || "—"],
     ["Created", dateText(p.created_at)], ["Last updated", dateText(p.updated_at)],
     ["Current BOQ", p.current_version ? `${p.current_version.filename} (version ${p.current_version.version} of ${p.version_count})` : "Not uploaded yet"],
     ["Assigned", p.assignees.length ? p.assignees.map((a) => a.full_name).join(", ") : "Nobody else"],

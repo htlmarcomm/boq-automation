@@ -35,7 +35,8 @@ function Card({ p, onChanged }) {
         <Menu label={`Actions for ${p.name}`} items={items} />
       </div>
       <div className="mt-4 flex items-center justify-between gap-3">
-        <Status status={p.status} />
+        <span className="flex items-center gap-2"><Status status={p.status} />
+          {p.project_type && <span className="rounded-full bg-shell px-2 py-0.5 text-xs font-medium text-slate-600">{p.project_type}</span>}</span>
         <span className="text-sm tabular-nums text-slate-500">{p.progress}%</span>
       </div>
       <div className="mt-2"><Progress value={p.progress} tone={p.progress === 100 ? "good" : "brand"} /></div>

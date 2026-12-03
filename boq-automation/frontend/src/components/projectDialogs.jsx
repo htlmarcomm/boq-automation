@@ -4,6 +4,7 @@ import { api, errorText } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useFeedback } from "./feedback";
 import ProjectAccess from "./ProjectAccess";
+import ProjectType from "./ProjectType";
 import { dateText, Drawer, ErrorNote, FileDrop, Modal, Spinner, Status } from "./ui";
 
 /* ---------- create ---------- */
@@ -11,6 +12,7 @@ import { dateText, Drawer, ErrorNote, FileDrop, Modal, Spinner, Status } from ".
 export function NewProjectModal({ onClose, onCreated }) {
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
+  const [type, setType] = useState("");
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -19,7 +21,7 @@ export function NewProjectModal({ onClose, onCreated }) {
   async function create() {
     setBusy(true); setError(null);
     try {
-      onCreated(await api.createProject({ name: name.trim(), client_name: client.trim(), file }, setProgress));
+      onCreated(await api.createProject({ name: name.trim(), client_name: client.trim(), project_type: type, file }, setProgress));
     } catch (e) { setError(errorText(e)); setBusy(false); }
   }
 
@@ -27,10 +29,11 @@ export function NewProjectModal({ onClose, onCreated }) {
     <Modal title="New BOQ" subtitle="Each BOQ is a separate project with its own progress." onClose={onClose}
       footer={<>
         <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || (!file && !name.trim())} onClick={create}>{busy ? "Creating…" : "Create project"}</button>
+        <button className="btn btn-primary" disabled={busy || !type || (!file && !name.trim())} onClick={create}>{busy ? "Creating…" : "Create project"}</button>
       </>}>
       <ErrorNote text={error} />
       <div className="space-y-4">
+        <ProjectType value={type} onChange={setType} disabled={busy} />
         <FileDrop accept=".xlsx,.xlsm" compact label={file ? file.name : "Drop the BOQ workbook here, or browse"}
           hint=".xlsx or .xlsm" busy={busy && Boolean(file)} progress={progress}
           onFile={(f) => { setFile(f); if (!name.trim()) setName(f.name.replace(/\.(xlsx|xlsm)$/i, "").replace(/_/g, " ")); }} />
@@ -84,6 +87,7 @@ function ChangeCounts({ counts }) {
 }
 
 function ReviseModal({ project, onClose, onDone }) {
+  const [type, setType] = useState(project.project_type ?? "");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState(null);
@@ -91,7 +95,7 @@ function ReviseModal({ project, onClose, onDone }) {
 
   async function send(f) {
     setBusy(true); setError(null);
-    try { setResult(await api.uploadRevision(project.id, f, setProgress)); }
+    try { setResult(await api.uploadRevision(project.id, f, setProgress, type)); }
     catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
 
@@ -116,7 +120,8 @@ function ReviseModal({ project, onClose, onDone }) {
   return (
     <Modal title="Upload revised BOQ" subtitle={project.name} onClose={onClose}>
       <ErrorNote text={error} />
-      <FileDrop accept=".xlsx,.xlsm" label="Drop the revised workbook here, or browse" hint=".xlsx or .xlsm" busy={busy} progress={progress} onFile={send} />
+      {!project.project_type && <div className="mb-4"><ProjectType value={type} onChange={setType} disabled={busy} /></div>}
+      {type && <FileDrop accept=".xlsx,.xlsm" label="Drop the revised workbook here, or browse" hint=".xlsx or .xlsm" busy={busy} progress={progress} onFile={send} />}
       <p className="mt-4 text-xs text-slate-500">The current version and all its decisions are kept. You can compare versions in the version history.</p>
     </Modal>
   );

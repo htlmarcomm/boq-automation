@@ -128,8 +128,9 @@ def project_of_job(db, job: ProcessingHistory) -> BOQProject | None:
     return db.get(BOQProject, pid) if pid else None
 
 
-def create(db, name: str, client: str, user_id: int | None) -> BOQProject:
+def create(db, name: str, client: str, user_id: int | None, project_type: str = "") -> BOQProject:
     p = BOQProject(name=name.strip()[:200] or "Untitled BOQ", client_name=(client or "").strip()[:200],
+                   project_type=project_type,
                    status="draft", created_by=user_id)
     db.add(p)
     db.flush()

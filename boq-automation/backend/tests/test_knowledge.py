@@ -282,7 +282,7 @@ def test_new_boq_uses_history_and_review_corrections_are_learned(api, tmp_path):
         ws.cell(3, col, v)
     new = tmp_path / "new.xlsx"
     wb.save(new)
-    b = c.post("/api/uploads/boq", files={"file": ("new.xlsx", new.read_bytes())}).json()
+    b = c.post("/api/uploads/boq", files={"file": ("new.xlsx", new.read_bytes())}, data={"project_type": "HVAC"}).json()
     j = c.post("/api/jobs", json={"boq_upload_id": b["id"], "item_master_upload_id": master_id,
                                   "cost_sheet_types": TYPES}).json()
     j = wait(lambda: c.get(f"/api/jobs/{j['id']}").json(), lambda r: r["status"] in ("completed", "failed"))

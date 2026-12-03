@@ -114,7 +114,7 @@ def user(name, role="boq_user"):
 
 
 def new_project(c, name, content, filename="boq.xlsx", client=""):
-    r = c.post("/api/projects", data={"name": name, "client_name": client}, files={"file": (filename, content)})
+    r = c.post("/api/projects", data={"name": name, "client_name": client, "project_type": "MEP"}, files={"file": (filename, content)})
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -159,8 +159,8 @@ def test_create_projects_and_draft(admin):
 
 
 def test_every_plain_upload_is_its_own_project(admin):
-    r1 = admin.post("/api/uploads/boq", files={"file": ("x.xlsx", workbook(V1))}).json()
-    r2 = admin.post("/api/uploads/boq", files={"file": ("x.xlsx", workbook(V1))}).json()
+    r1 = admin.post("/api/uploads/boq", files={"file": ("x.xlsx", workbook(V1))}, data={"project_type": "HVAC"}).json()
+    r2 = admin.post("/api/uploads/boq", files={"file": ("x.xlsx", workbook(V1))}, data={"project_type": "HVAC"}).json()
     assert r1["project_id"] and r2["project_id"] and r1["project_id"] != r2["project_id"]
 
 
@@ -469,7 +469,7 @@ def test_dashboard_list_is_minimal_with_three_counts(admin):
     assert set(data["summary"]) >= {"total", "in_progress", "paused"}
     item = data["items"][0]
     # What a card shows, plus ids to open it. No creator, creation date or technical detail.
-    assert set(item) == {"id", "name", "client_name", "status", "progress", "updated_at", "archived", "assignees",
+    assert set(item) == {"id", "name", "client_name", "project_type", "status", "progress", "updated_at", "archived", "assignees",
                          "current_upload_id", "current_job_id", "can_manage"}
     found = admin.get("/api/projects", params={"q": "searchable"}).json()["items"]
     assert [x["name"] for x in found] == ["Searchable Tower"]

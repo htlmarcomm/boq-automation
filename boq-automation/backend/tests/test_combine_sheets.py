@@ -85,7 +85,7 @@ def test_combine_through_the_api():
     from tests.conftest import signed_in
     with TestClient(app) as c:
         c = signed_in(c)
-        up = c.post("/api/uploads/boq", files={"file": ("multi.xlsx", _workbook())}).json()
+        up = c.post("/api/uploads/boq", files={"file": ("multi.xlsx", _workbook())}, data={"project_type": "HVAC"}).json()
         r = c.post(f"/api/uploads/boq/{up['id']}/combine", json={"sheets": ["Electrical", "Firefighting"]})
         assert r.status_code == 200, r.text
         body = r.json()

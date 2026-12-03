@@ -382,7 +382,7 @@ def test_upload_size_limit(monkeypatch):
     from app.core.config import get_settings
     monkeypatch.setattr(get_settings(), "max_upload_mb", 0)
     c = signed_in(new_client(), "big", "boq_user")
-    assert c.post("/api/uploads/boq", files={"file": ("a.xlsx", b"PK" + b"0" * 100)}).status_code == 413
+    assert c.post("/api/uploads/boq", files={"file": ("a.xlsx", b"PK" + b"0" * 100)}, data={"project_type": "HVAC"}).status_code == 413
 
 
 def test_permissions_are_configurable(monkeypatch):
@@ -408,7 +408,7 @@ def project(sample_boq, sample_master):
     wait(lambda: next(x for x in admin.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
          lambda r: r["status"] == "ready")
     owner = signed_in(new_client(), "owner", "boq_user")
-    b = owner.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}).json()
+    b = owner.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}, data={"project_type": "HVAC"}).json()
     j = owner.post("/api/jobs", json={"boq_upload_id": b["id"], "item_master_upload_id": m["id"],
                                       "cost_sheet_types": ["Highside Supply", "Highside Installation"]}).json()
     wait(lambda: owner.get(f"/api/jobs/{j['id']}").json(), lambda r: r["status"] in ("completed", "failed"))

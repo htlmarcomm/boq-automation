@@ -96,6 +96,7 @@ class BOQProject(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     client_name: Mapped[str] = mapped_column(String(200), default="")
+    project_type: Mapped[str] = mapped_column(String(8), default="")  # HVAC | MEP; "" before it was asked
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     progress: Mapped[int] = mapped_column(Integer, default=0)  # 0-100, see services/projects.state
     paused: Mapped[bool] = mapped_column(Boolean, default=False)  # set aside by a user

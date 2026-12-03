@@ -305,7 +305,7 @@ def test_workflow_review_replace_remap_and_export(sample_boq, sample_master, tmp
     m = c.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
     wait(lambda: next(x for x in c.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
          lambda r: r["status"] == "ready")
-    b = c.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}).json()
+    b = c.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}, data={"project_type": "HVAC"}).json()
     j = c.post("/api/jobs", json={"boq_upload_id": b["id"], "item_master_upload_id": m["id"],
                                   "cost_sheet_types": ALL}).json()
     j = wait(lambda: c.get(f"/api/jobs/{j['id']}").json(), lambda r: r["status"] in ("completed", "failed"))

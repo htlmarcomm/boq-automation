@@ -217,7 +217,7 @@ def wait(fn, done, timeout=120):
 
 @pytest.fixture(scope="module")
 def job(client, sample_boq, sample_master):
-    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}).json()
+    b = client.post("/api/uploads/boq", files={"file": ("sample_boq.xlsm", sample_boq.read_bytes())}, data={"project_type": "HVAC"}).json()
     m = client.post("/api/uploads/item-master", files={"file": ("m.xlsx", sample_master.read_bytes())}).json()
     wait(lambda: next(x for x in client.get("/api/uploads/item-master").json() if x["id"] == m["id"]),
          lambda r: r["status"] == "ready")

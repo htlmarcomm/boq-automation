@@ -46,43 +46,58 @@ def norm_header(value) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-# Our own (OC) and client (CC) supply rates of an internal costing BOQ ("Oc Rate Supply",
-# "CC Rate Supply"). In the Kytes export, OC Rate Supply is the Cost of the line's supply
-# component and CC Rate Supply the line's Selling Rate (see excel_export/kytes.py).
-SUPPLY_RATE_KEYS = {"oc": "oc_rate_supply", "cc": "cc_rate_supply"}
-SUPPLY_RATE_HEADERS = {"oc_rate_supply": "OC Rate Supply", "cc_rate_supply": "CC Rate Supply"}
-_NOT_SUPPLY_RATE = {"amount", "amt", "lab", "labour", "labor", "inst", "installation", "install", "total", "unit"}
+# Our own cost (OC) and client cost (CC) rates of an internal costing BOQ, however they are worded:
+# "Oc Rate Supply", "OC Supply Rate", "OC Rate Lab", "OC Unit Rate", "CC Rate", or a heading "OC RATE"
+# merged over "SUPPLY | INSTALLATION". Each is read as one of six keys: side (oc / cc) x part
+# (supply / installation / total). In the Kytes export (excel_export/kytes.py) the OC rates are the Cost
+# of the item's components (supply -> supply components, installation -> installation components) and the
+# CC rates its Selling Rate.
+RATE_KEYS = ("oc_supply", "oc_install", "oc_total", "cc_supply", "cc_install", "cc_total")
+RATE_HEADERS = {"oc_supply": "OC Rate Supply", "oc_install": "OC Rate Installation", "oc_total": "OC Rate",
+                "cc_supply": "CC Rate Supply", "cc_install": "CC Rate Installation", "cc_total": "CC Rate"}
+_SIDES = {"oc": "oc", "cc": "cc"}
+_SUPPLY_WORDS = {"supply", "supp", "sup", "material", "materials", "mat"}
+_INSTALL_WORDS = {"installation", "install", "inst", "instl", "lab", "labour", "labor", "itc", "erection", "fixing",
+                  "laying", "service", "services"}
+_BOTH_WORDS = {"sitc", "composite", "combined"}
+# Amounts, quantities and margin factors sitting beside the rates are never a rate.
+_NOT_RATE = {"amount", "amt", "value", "total", "qty", "quantity", "margin", "egm", "markup", "factor", "mf",
+             "sm", "im", "sa", "ia", "srm", "irm", "sam", "iam", "sr", "ir", "difference", "diff", "remarks"}
 ABOVE_HEADER = 3  # rows above the header row searched for these labels (often written on a row of their own)
 
 
-def supply_rate_key(header) -> str | None:
-    """'oc_rate_supply' / 'cc_rate_supply' for an OC / CC supply rate heading, else None."""
+def rate_key(header) -> str | None:
+    """One of RATE_KEYS for an OC / CC rate heading, else None."""
     words = re.sub(r"[^a-z0-9]+", " ", str(header or "").lower()).split()
-    if "supply" not in words or "rate" not in words or _NOT_SUPPLY_RATE & set(words):
+    sides = {_SIDES[w] for w in words if w in _SIDES}
+    if len(sides) != 1 or _NOT_RATE & set(words):
         return None
-    side = [w for w in words if w in SUPPLY_RATE_KEYS]
-    return SUPPLY_RATE_KEYS[side[0]] if len(side) == 1 else None
+    supply, install = bool(_SUPPLY_WORDS & set(words)), bool(_INSTALL_WORDS & set(words))
+    if "rate" not in words and not (supply or install):
+        return None  # a bare "OC" / "CC" heading says nothing about rates
+    part = "total" if (supply == install) or _BOTH_WORDS & set(words) else ("supply" if supply else "install")
+    return f"{sides.pop()}_{part}"
 
 
-def supply_rate_columns(rows: list, header_index: int) -> dict[str, int]:
-    """Columns of the OC / CC supply rates: named on the header row (rows[header_index]), on the
-    sub-header row below it, or on one of the few rows above it. The header row wins.
-    A heading merged over sub-headings counts as their joint name: "OC RATE" over "SUPPLY |
-    INSTALLATION" is "OC RATE SUPPLY" and "OC RATE INSTALLATION" (see combined_headers)."""
-    order = [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]
+def rate_columns(rows: list, header_index: int) -> dict[str, int]:
+    """Columns of the OC / CC rates: named on the header row (rows[header_index]), on the sub-header
+    row below it, or on one of the few rows above it. A heading merged over sub-headings counts as
+    their joint name ("OC RATE" over "SUPPLY | INSTALLATION": "OC RATE SUPPLY", "OC RATE INSTALLATION"),
+    and is read before the bare heading. When a side has supply / installation columns, its overall
+    rate column is not used: the parts are."""
     grid = [list(r or ()) for r in rows]
     found: dict[str, int] = {}
-    names = []
-    for idx in order:
-        if 0 <= idx < len(grid):
-            names.append(grid[idx])
-            if idx + 1 < len(grid):
-                names.append(combined_headers(grid, idx))
-    for cells in names:
-        for i, v in enumerate(cells):
-            key = supply_rate_key(v)
-            if key and key not in found and i not in found.values():
-                found[key] = i
+    for idx in [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]:
+        if not 0 <= idx < len(grid):
+            continue
+        for cells in ([combined_headers(grid, idx)] if idx + 1 < len(grid) else []) + [grid[idx]]:
+            for i, v in enumerate(cells):
+                key = rate_key(v)
+                if key and key not in found and i not in found.values():
+                    found[key] = i
+    for side in ("oc", "cc"):
+        if f"{side}_supply" in found or f"{side}_install" in found:
+            found.pop(f"{side}_total", None)
     return found
 
 

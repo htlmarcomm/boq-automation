@@ -31,7 +31,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from app.core.config import get_settings
 from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.categories import same_name
-from app.services.boq_parser.layout import ABOVE_HEADER, norm_header, supply_rate_columns
+from app.services.boq_parser.layout import ABOVE_HEADER, norm_header, rate_columns
 from app.services.boq_parser.parser import CHILD_CLASSES, ParsedBoq, component_class, derive_parent, parse_boq
 from app.services.excel_processor.ooxml import (
     CELL_RE, Formula, RawRow, SharedStrings, SheetDoc, StyleSheet, XlsxPackage, add_override_format, cell_styles,
@@ -79,10 +79,11 @@ FIELD_SOURCES = {
     "non_billable_qty": "Non Billable Qty of the source row (Kytes workbooks), else 0",
     "qty": "Template formula (Design + Non Billable)",
     "uom": "Unit as in the workbook, matched to the Kytes UOM list when it is the same unit; SECTION for headings",
-    "cost": "OC Rate Supply of the BOQ item on its supply component, when the BOQ has that column and a value; "
-            "else the Item Master cost for components; 0 otherwise",
-    "selling_rate": "CC Rate Supply of the BOQ item, when the BOQ has that column and a value; else the "
-                    "Rate / Selling Rate column of the BOQ, when it has a value; else 0",
+    "cost": "Components: the BOQ item's OC rate (OC supply rate on its supply component, OC installation rate "
+            "on its installation component, an undivided OC rate on its first component), when the BOQ has one; "
+            "else the Item Master cost. 0 on items and sections",
+    "selling_rate": "The BOQ item's CC rate (CC supply + CC installation, or an undivided CC rate), when the BOQ "
+                    "has one; else the Rate / Selling Rate column of the BOQ, when it has a value; else 0",
     "internal_ref": "Same as Unique No",
     "markup": "Template formula", "markup_value": "Template formula", "total_cost": "Template formula",
     "total_selling": "Template formula",
@@ -373,8 +374,8 @@ def _extra_cells(path: str | Path, sheet: str, header_row: int, layout: dict | N
             cols.setdefault(h.replace(" ", "_"), i)
     if layout and layout.get("format") == "generic" and (layout.get("columns") or {}).get("rate") is not None:
         cols["rate"] = int(layout["columns"]["rate"])
-    # "Oc Rate Supply" / "CC Rate Supply" (internal costing BOQs), on the header row or a row near it.
-    cols.update(supply_rate_columns(near[:header_row - first + 2], header_row - first))
+    # OC / CC rates of internal costing BOQs (supply / installation / overall), however worded.
+    cols.update(rate_columns(near[:header_row - first + 2], header_row - first))
     out = {}
     for n, values in enumerate(rows[1:], start=header_row + 1):
         d = {k: values[i] if i < len(values) else None for k, i in cols.items()}
@@ -387,6 +388,14 @@ def _is_supply(cost_sheet_type: str) -> bool:
     """A Supply Cost Sheet Type (Highside Supply, Lowside Supply ...)."""
     t = (cost_sheet_type or "").strip()
     return REGISTRY[t].activity == "supply" if t in REGISTRY else "supply" in t.lower()
+
+
+def _is_installation(cost_sheet_type: str, class_name: str = "") -> bool:
+    """An Installation Cost Sheet Type, or an Installation component when it has no type."""
+    t = (cost_sheet_type or "").strip()
+    if t in REGISTRY:
+        return REGISTRY[t].activity == "installation"
+    return "install" in t.lower() or (not t and class_name == "Installation")
 
 
 def _usable_type(value: str) -> str:
@@ -485,36 +494,58 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         v = (extra.get(r) or {}).get("remarks")
         return _clean(str(v).strip()) if v not in (None, "") else ""
 
+    def oc_cc(r: int, key: str):
+        """An OC / CC rate of a BOQ item (layout.RATE_KEYS), when it is above 0."""
+        v = _num((extra.get(r) or {}).get(key))
+        return v if v and v > 0 else None
+
     def rate_of(r: int):
-        """Selling Rate of a BOQ item: its CC Rate Supply when it has one, else its Rate."""
-        cc = _num((extra.get(r) or {}).get("cc_rate_supply"))
-        if cc and cc > 0:
+        """Selling Rate of a BOQ item: its CC rate (supply + installation, else the undivided CC rate),
+        else its Rate column."""
+        parts = [v for v in (oc_cc(r, "cc_supply"), oc_cc(r, "cc_install")) if v]
+        if parts:
+            return sum(parts)
+        if (cc := oc_cc(r, "cc_total")) is not None:
             return cc
         v = _num((extra.get(r) or {}).get("rate"))
         return v if v else None
 
-    def oc_supply_of(r: int):
-        """OC Rate Supply of a BOQ item (our own supply cost per unit), when it has one."""
-        v = _num((extra.get(r) or {}).get("oc_rate_supply"))
-        return v if v and v > 0 else None
+    oc_notes: dict[str, list[int]] = {"unplaced": [], "shared": [], "undivided": []}
 
-    def apply_oc_supply(kids: list[KRow], r: int) -> None:
-        """OC Rate Supply is the Cost of the item's supply component: written once, on its first
-        supply component, so Total Cost is the OC supply amount; other supply components get 0."""
-        oc = oc_supply_of(r)
-        if oc is None or not kids:
+    def apply_oc(kids: list[KRow], r: int) -> None:
+        """The item's own cost (OC) as the Cost of its components. OC supply rate -> its supply component,
+        OC installation rate -> its installation component; an undivided OC rate -> its first component
+        (a supply one first). Each rate is written once, on the first component of its kind, and the
+        others of that kind get 0, so Total Cost is the OC amount and never counted twice. Components
+        with no OC rate of their kind keep their Item Master cost."""
+        if not kids:
+            return
+        supply_oc, install_oc, total_oc = oc_cc(r, "oc_supply"), oc_cc(r, "oc_install"), oc_cc(r, "oc_total")
+        if supply_oc is None and install_oc is None and total_oc is None:
             return
         supply = [k for k in kids if _is_supply(k.work_type)]
-        if not supply:
-            warnings_.append(f"BOQ row {r}: OC Rate Supply {oc:g} not written as Cost: none of its components "
-                             "is a Supply type; their Item Master cost was kept")
+        install = [k for k in kids if _is_installation(k.work_type, k.class_name)]
+
+        def place(group: list[KRow], value) -> None:
+            if value is None:
+                return
+            if not group:
+                oc_notes["unplaced"].append(r)
+                return
+            group[0].cost = value
+            for k in group[1:]:
+                k.cost = 0
+            if len(group) > 1:
+                oc_notes["shared"].append(r)
+
+        if supply_oc is not None or install_oc is not None:
+            place(supply, supply_oc)
+            place(install, install_oc)
             return
-        supply[0].cost = oc
-        for k in supply[1:]:
-            k.cost = 0
-        if len(supply) > 1:
-            warnings_.append(f"BOQ row {r}: OC Rate Supply {oc:g} written as the Cost of {supply[0].item_no}, "
-                             f"the first of its {len(supply)} supply components; the others are 0. Review it.")
+        ordered = supply + [k for k in kids if k not in supply]
+        place(ordered, total_oc)
+        if supply and len(ordered) > len(supply):
+            oc_notes["undivided"].append(r)
 
     def source_item_type(r: int) -> str:
         t = str((extra.get(r) or {}).get("item_type") or "").strip()
@@ -563,7 +594,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                              item_no=m["item_no"], class_name=m["class_name"], sb_brief=_clean(m["item_brief"]),
                              sb_description=item.text, line_row=line.row.row))
         kids.sort(key=lambda k: _type_rank(k.work_type))
-        apply_oc_supply(kids, line.row.row)
+        apply_oc(kids, line.row.row)
         rows.extend(kids)
         r = line.row.row
         if plan is None:
@@ -646,6 +677,22 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         rows.append(item)
         add_line_components(line, index_of[x.row], data, item)
 
+    def listing(nums: list[int]) -> str:
+        return ", ".join(map(str, nums[:12])) + (f" and {len(nums) - 12} more" if len(nums) > 12 else "")
+    if oc_notes["unplaced"]:
+        found = sorted(set(oc_notes["unplaced"]))
+        warnings_.append(f"{len(found)} BOQ item(s) have an OC supply or installation rate but no component of that "
+                         f"kind to carry it (BOQ rows {listing(found)}); those rates are not in the Cost column")
+    if oc_notes["shared"]:
+        found = sorted(set(oc_notes["shared"]))
+        warnings_.append(f"{len(found)} BOQ item(s) have more than one component of one kind: the OC rate is the Cost "
+                         f"of the first, the others are 0 (BOQ rows {listing(found)}). Review them.")
+    if oc_notes["undivided"]:
+        found = sorted(set(oc_notes["undivided"]))
+        warnings_.append(f"{len(found)} BOQ item(s) have one undivided OC rate but supply and installation components: "
+                         f"it is the Cost of the supply component, the rest are 0 (BOQ rows {listing(found)}). "
+                         "Review them.")
+
     untyped = sorted(r for r, t in nb_types.items() if not t)
     if untyped:
         listed = ", ".join(map(str, untyped[:12])) + (f" and {len(untyped) - 12} more" if len(untyped) > 12 else "")
@@ -653,7 +700,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                          f"(BOQ rows {listed}); fill it in Kytes")
     _order_items_by_type(rows)
     if plan is not None and split_lines:
-        rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines})
+        rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines},
+                               {x.row: x.breakdown_of for x in parsed.rows if getattr(x, "breakdown_of", 0)})
     numbering = _number(rows, project_name, generic, parsed, line_rows)
     for i, r in enumerate(rows):  # the heading each row sits under (a location group is not a heading)
         if r.kind == "section" and r.origin != "location":
@@ -688,7 +736,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
     return rows, info
 
 
-def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[float]]) -> list[KRow]:
+def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[float]],
+                 breakdown: dict[int, int] | None = None) -> list[KRow]:
     """Regroup the final BOQ by location.
 
     First everything that has no location-wise quantities, exactly as it was (its headings, items and
@@ -696,12 +745,31 @@ def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[flo
     item that has a quantity for that location, wherever it sits in the BOQ, under its own headings,
     with that location's quantity and all its mapped components carrying the same quantity. An item
     is repeated only under the locations it has a quantity for; a location no item uses gets no group.
-    A BOQ whose rows all sit under one title keeps that title as the single root."""
+    A BOQ whose rows all sit under one title keeps that title as the single root.
+
+    An item's cost breakdown (breakdown: source row -> source row of its item; its BASIC / NON BILLABLE
+    blocks with every row in them, billable or not, see parser.CostBreakdown) goes with the item: right
+    after it in each of its locations, its quantities in the item's proportion for that location
+    (item 30 Rmt, 10 on a floor: a breakdown row of 30 is 10 there)."""
     split = {i for i, r in enumerate(rows) if r.kind == "item" and r.source_row in figures}
     children: dict[int | None, list[int]] = {}
     for i, r in enumerate(rows):
         children.setdefault(r.parent, []).append(i)
     owner = {i: r.parent for i, r in enumerate(rows) if r.kind == "component"}
+    # Breakdown rows of split items: row -> the item's index. A breakdown item's components go with it.
+    item_at = {r.source_row: i for i, r in enumerate(rows) if r.kind == "item" and r.source_row}
+    of_item: dict[int, int] = {}
+    for i, r in enumerate(rows):
+        main = item_at.get((breakdown or {}).get(r.source_row or 0, 0))
+        if r.kind != "component" and main in split:
+            of_item[i] = main
+    for i, r in enumerate(rows):
+        if r.kind == "component" and owner[i] in of_item:
+            of_item[i] = of_item[owner[i]]
+    tops: dict[int, list[int]] = {}  # item -> its breakdown rows whose heading is not in the breakdown
+    for i, r in enumerate(rows):
+        if i in of_item and r.kind != "component" and of_item.get(r.parent) != of_item[i]:
+            tops.setdefault(of_item[i], []).append(i)
 
     memo: dict[tuple[str, int], bool] = {}
 
@@ -727,8 +795,26 @@ def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[flo
         at = len(out)
         out.append(new)
         for c in children.get(i, []):
-            if keep(c):
+            if keep(c) and c not in of_item:
                 copy(c, at, keep, location, k, qty)
+        if r.kind == "item" and location and i in tops:
+            total = sum(figures[r.source_row])
+            share = qty / total if total else 0
+            for t in tops[i]:
+                copy_breakdown(t, parent, i, location, share)
+
+    def copy_breakdown(i: int, parent: int | None, main: int, location: str, share: float, qty=None) -> None:
+        """A row of an item's breakdown, and the rows under it, into one location of the item."""
+        r = rows[i]
+        if r.kind == "item":
+            qty = round(r.qty * share, 6) if isinstance(r.qty, (int, float)) else r.qty
+        new = dataclasses.replace(r, parent=parent, location=location,
+                                  **({"qty": qty} if r.kind in ("item", "component") else {}))
+        at = len(out)
+        out.append(new)
+        for c in children.get(i, []):
+            if of_item.get(c) == main:
+                copy_breakdown(c, at, main, location, share, qty)
 
     top = None
     if title is not None:
@@ -741,13 +827,15 @@ def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[flo
     #    has no location, so it stays here once, even when every item around it is location-wise.
     def unsplit(i: int) -> bool:
         r = rows[i]
+        if i in of_item:
+            return False  # goes with its item into the item's locations
         return (r.kind == "item" and i not in split) or (r.kind == "component" and owner[i] not in split)
 
     def note(i: int) -> bool:
-        return rows[i].kind == "section" and not holds(i, lambda j: rows[j].kind == "item", "item")
+        return rows[i].kind == "section" and i not in of_item and not holds(i, lambda j: rows[j].kind == "item", "item")
 
     def keep_rest(i: int) -> bool:
-        return holds(i, unsplit, "unsplit") or holds(i, note, "note")
+        return i not in of_item and (holds(i, unsplit, "unsplit") or holds(i, note, "note"))
     for i in starts:
         if keep_rest(i):
             copy(i, top, keep_rest)
@@ -762,6 +850,8 @@ def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[flo
                         sb_description=name, location=name))
 
         def keep(i: int, members=members, k=k) -> bool:
+            if i in of_item:
+                return False  # copied right after its item
             if rows[i].kind == "component":
                 return owner[i] in members
             return holds(i, lambda j: j in members, f"location{k}")
@@ -1256,6 +1346,13 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         if any(located):
             figs = (plan.quantities.get(line.row.row) if plan else None) or []
             want = [(n, f) for n, f in zip(plan.names if plan else [], figs) if f > 0]
+            main = getattr(line.row, "breakdown_of", 0)
+            if not figs and main and plan and plan.quantities.get(main):
+                # A row of an item's cost breakdown: in the item's locations, in the item's proportions.
+                mf = plan.quantities[main]
+                total = sum(mf)
+                own = _num(line.row.billable_qty) or 0
+                want = [(n, round(own * f / total, 6) if total else 0) for n, f in zip(plan.names, mf) if f > 0]
             got = [(rows[i].location, rows[i].qty) for i in copies]
             if len(got) != len(want) or any(a != c or not _same(b, e) for (a, b), (c, e) in zip(got, want)):
                 err(f"BOQ row {line.row.row}: location quantities {got} are not the BOQ's {want}")

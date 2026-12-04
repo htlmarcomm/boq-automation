@@ -29,7 +29,7 @@ import openpyxl
 from app.services.boq_parser import billing
 from app.services.boq_parser.categories import categorise
 from app.services.boq_parser.layout import (
-    ABOVE_HEADER as ABOVE, ROLES, SUPPLY_RATE_HEADERS, norm_header, supply_rate_columns, validate_layout,
+    ABOVE_HEADER as ABOVE, RATE_HEADERS, ROLES, norm_header, rate_columns, validate_layout,
 )
 from app.services.boq_parser.locations import find_plan
 from app.services.boq_parser.parser import parse_boq
@@ -50,9 +50,8 @@ EXTRA_HEADERS = {"remarks": ("Remarks", {"remarks", "remark", "notes", "note", "
                  "item_type": ("Item Type", {"item type"}),
                  "design_qty": ("Design Qty", {"design qty"}),
                  "non_billable_qty": ("Non Billable Qty", {"non billable qty"}),
-                 # OC / CC supply rates, found by layout.supply_rate_columns (also on a row above the header).
-                 "oc_rate_supply": (SUPPLY_RATE_HEADERS["oc_rate_supply"], set()),
-                 "cc_rate_supply": (SUPPLY_RATE_HEADERS["cc_rate_supply"], set())}
+                 # OC / CC rates, found by layout.rate_columns (also under a merged heading or a row above).
+                 **{k: (h, set()) for k, h in RATE_HEADERS.items()}}
 BILLING_HEADER = "Billing"  # keeps a row's non-billable mark, whichever column of its sheet held it
 GROUP_HEADER = "Source Sheet"
 ROW_HEADER = "Source Row"
@@ -159,7 +158,7 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
                 i = next((i for i, h in enumerate(heads) if h in names and i not in role_cols.values()), None)
                 if i is not None:
                     extra[key] = i
-            extra.update(supply_rate_columns(near, hr - max(1, hr - ABOVE)))
+            extra.update(rate_columns(near, hr - max(1, hr - ABOVE)))
             data = list(ws.iter_rows(min_row=hr + 1, values_only=True))
             plan = None
             if "quantity" in role_cols:

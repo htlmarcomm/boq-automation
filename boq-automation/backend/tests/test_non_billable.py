@@ -165,3 +165,32 @@ def test_non_billable_rows_take_their_owners_cost_sheet_type(tmp_path, sample_bo
     head, data = kytes.read_back(tmp_path / "k.xlsm", tpl.header_row)
     cells = [(kytes._at(g, tpl.cols["item_brief"]), kytes._at(g, tpl.cols["cost_sheet_type"])) for g in data]
     assert ("NON BILLABLE", "Highside Supply") in cells and ("NON BILLABLE", "Section") not in cells
+
+
+def test_the_next_numbered_item_is_not_under_the_previous_items_non_billable_block(tmp_path):
+    # JPMC costing BOQ: "2 Supply ... cable tray / 2.01 item / BASIC / NON BILLABLE / 2.02 item ...".
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "BOQ"
+    for row in [["Sr. No.", "Description of Work", "Unit", "Total Qty"],
+                ["2", "Supply and installation of pre-galvanised cable tray", None, None],
+                ["2.01", "750 x 75 mm (1.6 mm Thickness)", "Rmt", 30], [None, "BASIC", None, None],
+                [None, "Cable Tray", "Rmt", 30], [None, "NON BILLABLE", None, None],
+                [None, "Fittings & Support", "Rmt", 30], [None, "Transport", "Rmt", 30], [None, None, None, None],
+                ["2.02", "600 x 75 mm (1.6 mm Thickness)", "Rmt", 125], [None, "BASIC", None, None],
+                [None, "Cable Tray", "Rmt", 125], [None, "NON BILLABLE", None, None],
+                [None, "Fittings & Support", "Rmt", 125], [None, None, None, None],
+                ["2.03", "500 x 75 mm (1.6 mm Thickness)", "Rmt", 210]]:
+        ws.append(row)
+    wb.save(tmp_path / "jpmc.xlsx")
+    parsed = parse_boq(tmp_path / "jpmc.xlsx", "BOQ")
+    heads = {r.row: r.description for r in parsed.rows}
+    items = [l for l in parsed.lines if l.row.cust_ref]
+    assert [l.row.cust_ref for l in items] == ["2.01", "2.02", "2.03"]
+    for l in items:
+        assert not l.row.non_billable
+        assert heads[l.row.parent_row] == "Supply and installation of pre-galvanised cable tray"
+        assert all(a.description not in ("BASIC", "NON BILLABLE") for a in l.ancestors)
+    assert [l.row.text for l in parsed.lines if l.row.non_billable] == ["Fittings & Support", "Transport",
+                                                                       "Fittings & Support"]
+    assert {heads[l.row.parent_row] for l in parsed.lines if l.row.text == "Cable Tray"} == {"BASIC"}

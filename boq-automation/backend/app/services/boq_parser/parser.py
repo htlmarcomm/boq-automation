@@ -99,6 +99,10 @@ class BoqRow:
     # For a non-billable row: sheet rows of the BOQ items it belongs to, the likeliest first (those
     # under "BASIC", then the main item). The final BOQ takes its Cost Sheet Type from them.
     nb_owners: list[int] = field(default_factory=list)
+    # Generic costing BOQs: the sheet row of the numbered BOQ item this row is part of the cost
+    # breakdown of (its BASIC / NON BILLABLE blocks and the notes before them), else 0. The final BOQ
+    # keeps these rows with their item when it is regrouped by location (see CostBreakdown).
+    breakdown_of: int = 0
 
     @property
     def text(self) -> str:
@@ -203,6 +207,87 @@ class NonBillableBlocks:
                 row.nb_owners = self._owners()
             else:
                 self.group.append((row.row, any(BASIC_RE.match(h.description) for h in headings)))
+
+
+class CostBreakdown:
+    """Which rows are the cost breakdown of a numbered BOQ item: "2.01 item / (notes) / BASIC / rows /
+    NON BILLABLE / rows". After a numbered item, its notes are held until a BASIC or NON BILLABLE
+    heading shows they open its breakdown; from that heading on, every row under such a heading
+    belongs to the item. The breakdown ends at the next numbered row, a title, or the first row
+    outside the blocks. An item with no BASIC / NON BILLABLE block has no breakdown."""
+
+    def __init__(self):
+        self.owner = 0
+        self.inside = False
+        self.pending: list[BoqRow] = []
+
+    def _stop(self) -> None:
+        self.owner, self.inside, self.pending = 0, False, []
+
+    def _under_block(self, ancestors: list[BoqRow]) -> bool:
+        return any(a.breakdown_of == self.owner and _is_cost_block(a.description) for a in ancestors)
+
+    def line(self, row: BoqRow, numbered: bool, ancestors: list[BoqRow]) -> None:
+        if numbered:
+            self._stop()
+            self.owner = row.row
+        elif self.owner and self.inside and self._under_block(ancestors):
+            row.breakdown_of = self.owner
+        elif self.owner:
+            self._stop()  # an item of its own beside the numbered one: no breakdown here
+
+    def heading(self, row: BoqRow, numbered: bool, ancestors: list[BoqRow]) -> None:
+        if not self.owner:
+            return
+        if numbered or (_is_title(row.description) and not _is_cost_block(row.description)):
+            self._stop()
+        elif _is_cost_block(row.description):
+            self.inside = True
+            for p in self.pending:
+                p.breakdown_of = self.owner
+            self.pending = []
+            row.breakdown_of = self.owner
+        elif self.inside:
+            if self._under_block(ancestors):
+                row.breakdown_of = self.owner
+            else:
+                self._stop()
+        else:
+            self.pending.append(row)
+
+
+def _is_cost_block(text: str) -> bool:
+    """A BASIC or NON BILLABLE heading of an item's cost breakdown."""
+    return bool(BASIC_RE.match(text or "") or billing.in_heading(text))
+
+
+def _cost_block_level(stack: list) -> int:
+    """Depth of a BASIC / NON BILLABLE heading: beside the breakdown heading already open for the
+    item (NON BILLABLE after BASIC), else one below the open heading, so it never closes the
+    numbered heading the items sit in ("2 Supply and installation ..."), even when written in capitals."""
+    for level, head, _ in reversed(stack):
+        if DOTTED_RE.match(head.cust_ref or ""):
+            break
+        if _is_cost_block(head.description):
+            return level
+    return stack[-1][0] + 1 if stack else 1
+
+
+def _close_cost_blocks(stack: list) -> None:
+    """A numbered BOQ item ends the previous item's cost breakdown. Costing BOQs repeat "2.01 item /
+    BASIC / rows / NON BILLABLE / rows / 2.02 item": 2.02 sits beside 2.01, never under 2.01's BASIC or
+    NON BILLABLE heading, a row filed under them, or a note of 2.01's breakdown. Of the headings open
+    above the last numbered one,
+    the lowest BASIC / non-billable one, or breakdown note, is closed with everything opened after it. Numbered
+    headings, and anything opened before them, are never closed here."""
+    cut = None
+    for i in range(len(stack) - 1, -1, -1):
+        if DOTTED_RE.match(stack[i][1].cust_ref or ""):
+            break
+        if _is_cost_block(stack[i][1].description) or stack[i][1].breakdown_of:
+            cut = i
+    if cut is not None:
+        del stack[cut:]
 
 
 def link_siblings(lines: list["SalesLine"]) -> None:
@@ -461,6 +546,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     stack: list[tuple[int, BoqRow, bool]] = []  # open headings: (level, row, numbered or a TITLE)
     prev_kind = ""
     blocks = NonBillableBlocks()
+    breakdown = CostBreakdown()
     last_line: SalesLine | None = None
     has_qty = "quantity" in cols
     data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
@@ -552,6 +638,9 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         row.priced = bool((rate and rate > 0) or (amount and amount > 0))
         rows.append(row)
         if is_line:
+            if DOTTED_RE.match(serial):
+                _close_cost_blocks(stack)
+            breakdown.line(row, bool(DOTTED_RE.match(serial)), [a for _, a, _ in stack])
             row.parent_row = stack[-1][1].row if stack else 0
             line = SalesLine(row=row, ancestors=[a for _, a, _ in reversed(stack)], last_row=r)
             # Older exports listed the components in cells on the item's own row.
@@ -571,6 +660,8 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             continue
         # A heading: its depth comes from the serial number when it has one, else from the order.
         level = _serial_level(serial)
+        if level is None and _is_cost_block(desc):
+            level = _cost_block_level(stack)
         if level is None:
             if _is_title(desc):
                 level = 0
@@ -585,6 +676,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             stack.pop()
         row.parent_row = stack[-1][1].row if stack else 0
         blocks.row(row, serial, False, [a for _, a, _ in stack])
+        breakdown.heading(row, bool(DOTTED_RE.match(serial)), [a for _, a, _ in stack])
         stack.append((level, row, _serial_level(serial) is not None or _is_title(desc)))
         prev_kind = "heading"
 

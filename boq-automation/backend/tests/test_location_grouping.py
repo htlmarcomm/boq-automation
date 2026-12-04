@@ -298,3 +298,44 @@ def test_client_format_export_of_a_boq_without_a_total(tmp_path, indexes):
     assert [(l.row.text, l.row.billable_qty, [c.item_no for c in l.children]) for l in again.lines] == [
         ("Copper piping", 65, ["CO-21405"]), ("Cable laying", 10, ["CO-21405"]),
         ("Duct installation", 15, ["CO-21405"])]
+
+
+
+# ---------------- a costing BOQ: each item's BASIC / NON BILLABLE breakdown goes with it ----------------
+
+def test_an_items_breakdown_moves_with_it_into_its_locations(tmp_path):
+    import os
+    from pathlib import Path
+    from tests.conftest import SAMPLE
+    path = Path(os.environ.get("KYTES_TEMPLATE") or SAMPLE / "sample_boq.xlsm")
+    if not path.exists():
+        pytest.skip("no Kytes template workbook")
+    tpl = kytes.load_template(path)
+    source = sheet(tmp_path / "jpmc.xlsx", ["Sr. No.", "Description of Work", "Unit", "10th floor", "11th floor",
+                                            "Total Qty"], [
+        ("2", "Supply and installation of pre-galvanised cable tray"),
+        ("2.01", "750 x 75 mm (1.6 mm Thickness)", "Rmt", 10, 20, 30),
+        (None, "BASIC"), (None, "Cable Tray", "Rmt", None, None, 30),
+        (None, "NON BILLABLE"), (None, "Fittings & Support", "Rmt", None, None, 30),
+        (None, "Transport", "Rmt", None, None, 30),
+        ("2.02", "600 x 75 mm (1.6 mm Thickness)", "Rmt", 0, 125, 125),
+        (None, "BASIC"), (None, "Cable Tray", "Rmt", None, None, 125),
+        (None, "NON BILLABLE"), (None, "Fittings & Support", "Rmt", None, None, 125),
+    ])
+    parsed, rows, info, result, *_ = convert(source, tpl, tmp_path / "out.xlsm", {
+        "Cable Tray": [comp("CO-7", "Cable tray 750")]})
+    assert result["ok"], result["errors"]
+    got = [(r.location, r.text, r.qty) for r in rows if r.kind == "item"]
+    assert got == [
+        ("10th floor", "750 x 75 mm (1.6 mm Thickness)", 10), ("10th floor", "Cable Tray", 10),
+        ("10th floor", "Fittings & Support", 10), ("10th floor", "Transport", 10),
+        ("11th floor", "750 x 75 mm (1.6 mm Thickness)", 20), ("11th floor", "Cable Tray", 20),
+        ("11th floor", "Fittings & Support", 20), ("11th floor", "Transport", 20),
+        ("11th floor", "600 x 75 mm (1.6 mm Thickness)", 125), ("11th floor", "Cable Tray", 125),
+        ("11th floor", "Fittings & Support", 125)]
+    # Non-billable rows are all there, under their item's NON BILLABLE heading, and never mapped.
+    nb = [r for r in rows if r.kind == "item" and r.text in ("Fittings & Support", "Transport")]
+    assert len(nb) == 5 and all(rows[r.parent].text == "NON BILLABLE" for r in nb)
+    assert all(r.kind != "component" or rows[r.parent].text == "Cable Tray" for r in rows)
+    # Nothing is left behind outside the floors.
+    assert all(r.location for r in rows if r.kind == "item")

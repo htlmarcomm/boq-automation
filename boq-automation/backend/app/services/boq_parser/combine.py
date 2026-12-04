@@ -26,8 +26,11 @@ from pathlib import Path
 
 import openpyxl
 
+from app.services.boq_parser import billing
 from app.services.boq_parser.categories import categorise
-from app.services.boq_parser.layout import ROLES, norm_header, validate_layout
+from app.services.boq_parser.layout import (
+    ABOVE_HEADER as ABOVE, ROLES, SUPPLY_RATE_HEADERS, norm_header, supply_rate_columns, validate_layout,
+)
 from app.services.boq_parser.locations import find_plan
 from app.services.boq_parser.parser import parse_boq
 from app.services.excel_processor.workbook import WorkbookError, open_values
@@ -46,7 +49,11 @@ EXTRA_HEADERS = {"remarks": ("Remarks", {"remarks", "remark", "notes", "note", "
                  "payment_term": ("Payment Term", {"payment term"}),
                  "item_type": ("Item Type", {"item type"}),
                  "design_qty": ("Design Qty", {"design qty"}),
-                 "non_billable_qty": ("Non Billable Qty", {"non billable qty"})}
+                 "non_billable_qty": ("Non Billable Qty", {"non billable qty"}),
+                 # OC / CC supply rates, found by layout.supply_rate_columns (also on a row above the header).
+                 "oc_rate_supply": (SUPPLY_RATE_HEADERS["oc_rate_supply"], set()),
+                 "cc_rate_supply": (SUPPLY_RATE_HEADERS["cc_rate_supply"], set())}
+BILLING_HEADER = "Billing"  # keeps a row's non-billable mark, whichever column of its sheet held it
 GROUP_HEADER = "Source Sheet"
 ROW_HEADER = "Source Row"
 # Sheets that restate or accompany the BOQ: combining them would count the scope twice.
@@ -143,7 +150,8 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
             lay = e["layout"]
             hr = int(lay["header_row"])
             ws = src[e["name"]]
-            head = next(ws.iter_rows(min_row=hr, max_row=hr, values_only=True), ())
+            near = [list(x) for x in ws.iter_rows(min_row=max(1, hr - ABOVE), max_row=hr + 1, values_only=True)]
+            head = near[hr - max(1, hr - ABOVE)] if len(near) > hr - max(1, hr - ABOVE) else []
             heads = [norm_header(h) for h in head]
             role_cols = {r: c for r, c in (lay.get("columns") or {}).items() if c is not None and r in ROLE_HEADERS}
             extra = {}
@@ -151,6 +159,7 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
                 i = next((i for i, h in enumerate(heads) if h in names and i not in role_cols.values()), None)
                 if i is not None:
                     extra[key] = i
+            extra.update(supply_rate_columns(near, hr - max(1, hr - ABOVE)))
             data = list(ws.iter_rows(min_row=hr + 1, values_only=True))
             plan = None
             if "quantity" in role_cols:
@@ -177,8 +186,9 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
             places.setdefault(place.lower(), place)
 
     headers = ([ROLE_HEADERS[r] for r in roles] + [EXTRA_HEADERS[k][0] for k in extras]
-               + [f"Location: {p}" for p in places.values()] + [GROUP_HEADER, ROW_HEADER])
-    col = {name: i for i, name in enumerate(roles + extras + [f"@{p}" for p in places] + ["group", "source_row"])}
+               + [f"Location: {p}" for p in places.values()] + [BILLING_HEADER, GROUP_HEADER, ROW_HEADER])
+    col = {name: i for i, name in enumerate(roles + extras + [f"@{p}" for p in places]
+                                            + ["billing", "group", "source_row"])}
     wb = openpyxl.Workbook()
     out = wb.active
     out.title = COMBINED_SHEET
@@ -206,7 +216,13 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
                 elif plan.total_column < len(v):
                     row[col["quantity"]] = v[plan.total_column]
             if all(x in (None, "") for x in row):
+                if all(x in (None, "") for x in v):  # a blank row can end a non-billable block
+                    out.append(row)
+                    written += 1
                 continue
+            described = role_cols.get("description")
+            if any(billing.in_cell(x) for i, x in enumerate(v) if i != described):
+                row[col["billing"]] = "Non-Billable"
             row[col["source_row"]] = f"{name}!{r}"
             out.append(row)
             written += 1

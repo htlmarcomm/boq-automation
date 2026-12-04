@@ -29,8 +29,9 @@ from lxml import etree
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from app.core.config import get_settings
+from app.core.cost_sheets import REGISTRY
 from app.services.boq_parser.categories import same_name
-from app.services.boq_parser.layout import norm_header
+from app.services.boq_parser.layout import ABOVE_HEADER, norm_header, supply_rate_columns
 from app.services.boq_parser.parser import CHILD_CLASSES, ParsedBoq, component_class, derive_parent, parse_boq
 from app.services.excel_processor.ooxml import (
     CELL_RE, Formula, RawRow, SharedStrings, SheetDoc, StyleSheet, XlsxPackage, add_override_format, cell_styles,
@@ -78,8 +79,10 @@ FIELD_SOURCES = {
     "non_billable_qty": "Non Billable Qty of the source row (Kytes workbooks), else 0",
     "qty": "Template formula (Design + Non Billable)",
     "uom": "Unit as in the workbook, matched to the Kytes UOM list when it is the same unit; SECTION for headings",
-    "cost": "Item Master cost for components; 0 otherwise",
-    "selling_rate": "Rate / Selling Rate column of the BOQ, when it has a value; else 0",
+    "cost": "OC Rate Supply of the BOQ item on its supply component, when the BOQ has that column and a value; "
+            "else the Item Master cost for components; 0 otherwise",
+    "selling_rate": "CC Rate Supply of the BOQ item, when the BOQ has that column and a value; else the "
+                    "Rate / Selling Rate column of the BOQ, when it has a value; else 0",
     "internal_ref": "Same as Unique No",
     "markup": "Template formula", "markup_value": "Template formula", "total_cost": "Template formula",
     "total_selling": "Template formula",
@@ -346,13 +349,15 @@ def _order_items_by_type(rows: list[KRow]) -> None:
 
 
 def _extra_cells(path: str | Path, sheet: str, header_row: int, layout: dict | None) -> dict[int, dict]:
-    """Per sheet row: rate, remarks, payment term, when the BOQ has those columns."""
+    """Per sheet row: rate, remarks, payment term, OC / CC supply rates, when the BOQ has those columns."""
+    first = max(1, header_row - ABOVE_HEADER)
     wb = open_values(path)
     try:
         ws = wb[sheet]
-        rows = list(ws.iter_rows(min_row=header_row, values_only=True))
+        near = list(ws.iter_rows(min_row=first, values_only=True))
     finally:
         wb.close()
+    rows = near[header_row - first:]
     if not rows:
         return {}
     heads = [norm_header(h) for h in rows[0]]
@@ -368,11 +373,68 @@ def _extra_cells(path: str | Path, sheet: str, header_row: int, layout: dict | N
             cols.setdefault(h.replace(" ", "_"), i)
     if layout and layout.get("format") == "generic" and (layout.get("columns") or {}).get("rate") is not None:
         cols["rate"] = int(layout["columns"]["rate"])
+    # "Oc Rate Supply" / "CC Rate Supply" (internal costing BOQs), on the header row or a row near it.
+    cols.update(supply_rate_columns(near[:header_row - first + 2], header_row - first))
     out = {}
     for n, values in enumerate(rows[1:], start=header_row + 1):
         d = {k: values[i] if i < len(values) else None for k, i in cols.items()}
         if any(v not in (None, "") for v in d.values()):
             out[n] = d
+    return out
+
+
+def _is_supply(cost_sheet_type: str) -> bool:
+    """A Supply Cost Sheet Type (Highside Supply, Lowside Supply ...)."""
+    t = (cost_sheet_type or "").strip()
+    return REGISTRY[t].activity == "supply" if t in REGISTRY else "supply" in t.lower()
+
+
+def _usable_type(value: str) -> str:
+    t = (value or "").strip()
+    return "" if t.lower() == "section" else t
+
+
+def _non_billable_types(parsed: ParsedBoq, lines: dict[int, "LineData"]) -> dict[int, str]:
+    """Cost Sheet Type of every non-billable row (sheet row -> type, "" when nothing says).
+
+    A non-billable row takes the type of what it belongs to: its own when the BOQ states one, else
+    that of the BASIC items and main item above it (the type of their components, high side supply
+    first), else of the same description mapped elsewhere in the BOQ, else of a heading above it."""
+    by_row = {x.row: x for x in parsed.rows}
+    items = {l.row.row: l for l in parsed.lines}
+
+    def key(row: int) -> str:
+        return " ".join(by_row[row].text.lower().split())
+
+    def of_items(*rows: int) -> str:
+        """The leading type of these BOQ items' components, else the type the BOQ gives one of them."""
+        found = [items[r] for r in rows if r in items]
+        types = [c.cost_sheet_type for line in found for c in line.children]
+        types += [m["cost_sheet_type"] for line in found if line.row.row in lines for m in lines[line.row.row].approved]
+        types = [t for t in map(_usable_type, types) if t]
+        if types:
+            return min(types, key=_type_rank)
+        return next((t for line in found if (t := _usable_type(line.row.cost_sheet_type))), "")
+
+    alike: dict[str, str] = {}
+    for r, line in items.items():
+        if not line.row.non_billable and (t := of_items(r)):
+            alike.setdefault(key(r), t)
+
+    out: dict[int, str] = {}
+    for x in parsed.rows:
+        if not x.non_billable:
+            continue
+        owners = [r for r in x.nb_owners if r in items]
+        found = _usable_type(x.cost_sheet_type)
+        found = found or of_items(*owners)
+        found = found or next((alike[key(r)] for r in owners if key(r) in alike), "")
+        cur, seen = x, set()
+        while not found and cur.parent_row in by_row and cur.parent_row not in seen:
+            seen.add(cur.parent_row)
+            cur = by_row[cur.parent_row]
+            found = _usable_type(cur.cost_sheet_type)
+        out[x.row] = found
     return out
 
 
@@ -424,8 +486,35 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         return _clean(str(v).strip()) if v not in (None, "") else ""
 
     def rate_of(r: int):
+        """Selling Rate of a BOQ item: its CC Rate Supply when it has one, else its Rate."""
+        cc = _num((extra.get(r) or {}).get("cc_rate_supply"))
+        if cc and cc > 0:
+            return cc
         v = _num((extra.get(r) or {}).get("rate"))
         return v if v else None
+
+    def oc_supply_of(r: int):
+        """OC Rate Supply of a BOQ item (our own supply cost per unit), when it has one."""
+        v = _num((extra.get(r) or {}).get("oc_rate_supply"))
+        return v if v and v > 0 else None
+
+    def apply_oc_supply(kids: list[KRow], r: int) -> None:
+        """OC Rate Supply is the Cost of the item's supply component: written once, on its first
+        supply component, so Total Cost is the OC supply amount; other supply components get 0."""
+        oc = oc_supply_of(r)
+        if oc is None or not kids:
+            return
+        supply = [k for k in kids if _is_supply(k.work_type)]
+        if not supply:
+            warnings_.append(f"BOQ row {r}: OC Rate Supply {oc:g} not written as Cost: none of its components "
+                             "is a Supply type; their Item Master cost was kept")
+            return
+        supply[0].cost = oc
+        for k in supply[1:]:
+            k.cost = 0
+        if len(supply) > 1:
+            warnings_.append(f"BOQ row {r}: OC Rate Supply {oc:g} written as the Cost of {supply[0].item_no}, "
+                             f"the first of its {len(supply)} supply components; the others are 0. Review it.")
 
     def source_item_type(r: int) -> str:
         t = str((extra.get(r) or {}).get("item_type") or "").strip()
@@ -474,6 +563,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                              item_no=m["item_no"], class_name=m["class_name"], sb_brief=_clean(m["item_brief"]),
                              sb_description=item.text, line_row=line.row.row))
         kids.sort(key=lambda k: _type_rank(k.work_type))
+        apply_oc_supply(kids, line.row.row)
         rows.extend(kids)
         r = line.row.row
         if plan is None:
@@ -505,6 +595,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                              sb_description=_clean(label), category=True))
         return open_category[1], False
 
+    nb_types = _non_billable_types(parsed, lines)
+
     for x in parsed.rows:
         line = line_rows.get(x.row) if x.sales_item == "Y" else None
         is_child = (not generic) and (x.class_name in CHILD_CLASSES or x.item_no)
@@ -521,7 +613,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
             if not x.parent_row and x.description in categories:
                 parent_index, heads = category_of(x)
             k = KRow("section", "boq", text, parent=parent_index, client_ref=x.cust_ref,
-                     work_type="Section", sb_brief=text, sb_description=text, source_row=x.row,
+                     work_type=nb_types.get(x.row, "Section"), sb_brief=text, sb_description=text, source_row=x.row,
                      item_type="" if generic else source_item_type(x.row),
                      source_ref=x.unique_no, remarks=remarks_of(x.row),
                      payment_term=str((extra.get(x.row) or {}).get("payment_term") or ""), category=heads)
@@ -542,7 +634,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         text = _clean(text)
         item = KRow("item", "boq", text, parent=parent_index, client_ref=x.cust_ref,
                     item_name=_clean(x.item_brief) if (not generic and x.item_brief) else text,
-                    work_type=x.cost_sheet_type, qty=qty, qty_raw=x.qty_raw if qty is None else "", uom=uom, selling_rate=rate_of(x.row),
+                    work_type=nb_types.get(x.row, x.cost_sheet_type), qty=qty, qty_raw=x.qty_raw if qty is None else "", uom=uom, selling_rate=rate_of(x.row),
                     cost=x.cost if not generic and x.cost else 0, remarks=remarks_of(x.row),
                     sb_brief=_clean(x.item_brief) if (not generic and x.item_brief) else text, sb_description=text,
                     payment_term=str((extra.get(x.row) or {}).get("payment_term") or ""),
@@ -554,6 +646,11 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         rows.append(item)
         add_line_components(line, index_of[x.row], data, item)
 
+    untyped = sorted(r for r, t in nb_types.items() if not t)
+    if untyped:
+        listed = ", ".join(map(str, untyped[:12])) + (f" and {len(untyped) - 12} more" if len(untyped) > 12 else "")
+        warnings_.append(f"{len(untyped)} non-billable row(s) have no Cost Sheet Type: nothing they belong to has one "
+                         f"(BOQ rows {listed}); fill it in Kytes")
     _order_items_by_type(rows)
     if plan is not None and split_lines:
         rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines})
@@ -740,7 +837,8 @@ def sales_bom_values(r: KRow, n: int, cols: dict[str, str]) -> dict[str, object]
     v: dict[str, object] = {
         "unique_no": "", "parent_no": "", "cust_ref": _ref_value(r.client_ref), "item_brief": r.sb_brief,
         "description": r.sb_description, "sales_item": "Y" if r.kind == "item" else "N",
-        "cost_sheet_type": "Section" if section else r.work_type, "billable_qty": 0 if section else qty,
+        # A heading's type is "Section", except a non-billable one's: that of what it belongs to.
+        "cost_sheet_type": r.work_type, "billable_qty": 0 if section else qty,
         "design_qty": r.design_qty or 0, "non_billable_qty": r.nb_qty or 0,
         "uom": "SECTION" if section else r.uom_written, "cost": 0 if section else (r.cost or 0),
         "selling_rate": 0 if section else (r.selling_rate or 0), "internal_ref": "",

@@ -69,6 +69,8 @@ def _require_eligible(desc: BOQDescription) -> None:
     if excluded:  # the exclusion covers the parent description too: not even by hand
         raise HTTPException(409, f"This BOQ description names {excluded}, which is excluded; it gets no "
                                  "component mapping, manual or automatic.")
+    if desc.status == "non_billable":
+        raise HTTPException(409, f"{desc.skip_reason}. Components are not added to non-billable items.")
     if desc.status == "zero":  # zero quantity or unit: deliberately left without components
         raise HTTPException(409, desc.skip_reason or "No components can be added because the quantity or unit is 0.")
     if desc.status == "incomplete":
@@ -78,7 +80,7 @@ def _require_eligible(desc: BOQDescription) -> None:
 
 def _settle(desc: BOQDescription) -> None:
     """Keep a description's status honest after manual edits."""
-    if desc.status in ("skipped", "mapped", "incomplete", "zero"):
+    if desc.status in ("skipped", "mapped", "incomplete", "zero", "non_billable"):
         return
     if desc.status == "scope_review" and not desc.mappings:
         return
@@ -907,7 +909,7 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user))
         "knowledge": knowledge.stats(db) if can(user, "knowledge:view") else None,
         "boq_files": db.scalar(_scoped(select(func.count(BOQUpload.id)), user, BOQUpload.project_id)) or 0,
         "parent_descriptions": db.scalar(select(func.count(BOQDescription.id)).where(
-            BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete", "zero")))) or 0,
+            BOQDescription.job_id.in_(jobs_q), BOQDescription.status.notin_(("skipped", "mapped", "incomplete", "zero", "non_billable")))) or 0,
         "skipped_unit_qty": db.scalar(select(func.count(BOQDescription.id)).where(
             BOQDescription.job_id.in_(jobs_q), BOQDescription.status == "incomplete")) or 0,
         "components_mapped": m[0] or 0, "approved": m[1] or 0, "pending": m[2] or 0, "low_confidence": m[3] or 0,

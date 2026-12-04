@@ -306,7 +306,7 @@ def _carry_pool(db, job: ProcessingHistory) -> dict:
             # the Item Master or the AI's availability may have changed since (an AI quota outage once left
             # a whole run on rule matching). Fully mapped lines and every engineer's decision are kept.
             continue
-        if d.status not in ("mapped", "incomplete", "zero"):  # decided before matching; worked out again cheaply
+        if d.status not in ("mapped", "incomplete", "zero", "non_billable"):  # decided before matching; worked out again cheaply
             pool[projects.line_key(d)].append(d)
     return pool
 
@@ -437,7 +437,7 @@ def _run(job_id: int, ai_client=None) -> None:
                 db.commit()
 
             to_match, flags = [], {}
-            skipped_unit_qty = carried = eligible = 0
+            skipped_unit_qty = skipped_non_billable = carried = eligible = 0
             skipped_zero = {"quantity": 0, "unit": 0, "both": 0}
             for line in parsed.lines:
                 # Counted over the whole BOQ, also for lines a resumed run already has.
@@ -452,13 +452,15 @@ def _run(job_id: int, ai_client=None) -> None:
                 # A zero quantity or unit is skipped entirely: status "zero", not a mapping failure.
                 ok = eligibility.check_row(line.row)
                 if not ok.eligible:
-                    if ok.zero:
+                    if ok.non_billable:
+                        skipped_non_billable += 1
+                    elif ok.zero:
                         skipped_zero[ok.zero] += 1
                     else:
                         skipped_unit_qty += 1
                     if not finished_line:
                         store(line, LineResult(build_requirement(line), in_scope=False, skip_reason=ok.reason),
-                              "zero" if ok.zero else "incomplete", True)
+                              "non_billable" if ok.non_billable else "zero" if ok.zero else "incomplete", True)
                     continue
                 eligible += 1
                 if finished_line:
@@ -476,6 +478,7 @@ def _run(job_id: int, ai_client=None) -> None:
             summary = dict(job.summary)
             summary["eligibility"] = {
                 "identified": len(parsed.lines), "eligible": eligible, "skipped_unit_qty": skipped_unit_qty,
+                "skipped_non_billable": skipped_non_billable,
                 "skipped_zero": sum(skipped_zero.values()), "skipped_zero_by": skipped_zero}
             if job.carried_from_job_id:
                 prev = summary.get("revision", {})
@@ -735,15 +738,16 @@ def run_export(db, job: ProcessingHistory) -> ExportRecord:
         gaps = list(d.unmatched)
         if d.flagged:
             gaps.append(f"Flagged for manual review: {d.flag_note}".rstrip(": "))
-        if d.status not in ("skipped", "mapped", "incomplete", "zero") and not d.mappings and not gaps:
+        if d.status not in ("skipped", "mapped", "incomplete", "zero", "non_billable") and not d.mappings and not gaps:
             gaps.append("No components selected")
         unmatched_rows.extend(gap_row(d, gap) for gap in gaps)
 
     summary = {
         "descriptions_identified": len(descs),
-        "descriptions_processed": sum(d.status not in ("skipped", "mapped", "incomplete", "zero") for d in descs),
+        "descriptions_processed": sum(d.status not in ("skipped", "mapped", "incomplete", "zero", "non_billable") for d in descs),
         "descriptions_skipped_unit_qty": sum(d.status == "incomplete" for d in descs),
         "descriptions_skipped_zero": sum(d.status == "zero" for d in descs),
+        "descriptions_skipped_non_billable": sum(d.status == "non_billable" for d in descs),
         "descriptions_skipped": sum(d.status == "skipped" for d in descs),
         "descriptions_preserved": sum(d.status == "mapped" for d in descs),
         "descriptions_scope_review": sum(d.status == "scope_review" for d in descs),

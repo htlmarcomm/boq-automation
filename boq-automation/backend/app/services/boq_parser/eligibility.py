@@ -16,6 +16,9 @@ A line whose quantity or unit is zero is skipped entirely (status "zero"): it is
 gets no suggestions or historical examples, never enters the review queue and is not a
 mapping failure. Blank and missing values are not zero; they follow the missing-value rule.
 
+A line marked non-billable (billing.py) is never mapped, whatever its unit and quantity: status
+"non_billable". It stays in the BOQ and the final export, without components.
+
 Exception: a line whose quantity is 0 or "RO" (rate only) but which carries a price (a rate,
 amount or cost above 0) is mapped. Only a 0 / RO quantity with no price is skipped.
 """
@@ -98,6 +101,7 @@ class Eligibility:
     reason: str = ""  # why it was skipped, shown to the engineer
     flag: str = ""  # added to every suggestion when the line is mapped with a caveat (none at present)
     zero: str = ""  # "quantity" | "unit" | "both" when skipped because of a zero
+    non_billable: bool = False
 
 
 def is_rate_only(qty_raw) -> bool:
@@ -134,6 +138,8 @@ def check_row(row) -> Eligibility:
     A corrected interchange is checked on the corrected values and, when mapped, every suggestion
     carries the note so the engineer sees where the quantity came from. A possible interchange
     that was not corrected keeps the existing rule, and the skip reason says what to check."""
+    if getattr(row, "non_billable", ""):
+        return Eligibility(False, row.non_billable, non_billable=True)
     priced = bool(getattr(row, "priced", False) or (getattr(row, "cost", 0) or 0) > 0)
     ok = check(row.uom, row.qty_state, row.qty_raw, priced=priced)
     note = getattr(row, "unit_qty_note", "")

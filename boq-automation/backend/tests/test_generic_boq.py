@@ -400,6 +400,7 @@ def test_skipped_lines_get_nothing(tmp_path, sample_master):
                                       "cost_sheet_types": ["Highside Supply"]}).json()
         j = wait(lambda: c.get(f"/api/jobs/{j['id']}").json(), lambda r: r["status"] in ("completed", "failed"))
         assert j["summary"]["eligibility"] == {"identified": 3, "eligible": 1, "skipped_unit_qty": 1, "skipped_zero": 1,
+                                               "skipped_non_billable": 0,
                                                "skipped_zero_by": {"quantity": 1, "unit": 0, "both": 0}}
         descs = {d["description"]: d for d in c.get(f"/api/jobs/{j['id']}/descriptions").json()}
         skipped = descs["1.59 TR FXKQ50ARV16"]

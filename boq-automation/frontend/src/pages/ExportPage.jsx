@@ -50,6 +50,7 @@ function Latest({ rec }) {
       <div className="grid grid-cols-2 border-t border-slate-100 text-sm sm:grid-cols-4 sm:divide-x sm:divide-slate-100">
         {[["Lines processed", s.descriptions_processed], ["Components written", s.approved_mappings], ["Not yet approved", s.pending_mappings],
           ["Skipped: no unit/qty", s.descriptions_skipped_unit_qty],
+          ...(s.descriptions_skipped_non_billable ? [["Skipped: non-billable", s.descriptions_skipped_non_billable]] : []),
           ...(s.descriptions_skipped_zero ? [["Skipped: qty/unit 0", s.descriptions_skipped_zero]] : [])].map(([k, v]) => (
           <div key={k} className="px-6 py-3"><div className="text-slate-500">{k}</div><div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-900">{v ?? 0}</div></div>
         ))}

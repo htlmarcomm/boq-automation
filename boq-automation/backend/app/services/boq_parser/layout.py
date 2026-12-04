@@ -46,6 +46,46 @@ def norm_header(value) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Our own (OC) and client (CC) supply rates of an internal costing BOQ ("Oc Rate Supply",
+# "CC Rate Supply"). In the Kytes export, OC Rate Supply is the Cost of the line's supply
+# component and CC Rate Supply the line's Selling Rate (see excel_export/kytes.py).
+SUPPLY_RATE_KEYS = {"oc": "oc_rate_supply", "cc": "cc_rate_supply"}
+SUPPLY_RATE_HEADERS = {"oc_rate_supply": "OC Rate Supply", "cc_rate_supply": "CC Rate Supply"}
+_NOT_SUPPLY_RATE = {"amount", "amt", "lab", "labour", "labor", "inst", "installation", "install", "total", "unit"}
+ABOVE_HEADER = 3  # rows above the header row searched for these labels (often written on a row of their own)
+
+
+def supply_rate_key(header) -> str | None:
+    """'oc_rate_supply' / 'cc_rate_supply' for an OC / CC supply rate heading, else None."""
+    words = re.sub(r"[^a-z0-9]+", " ", str(header or "").lower()).split()
+    if "supply" not in words or "rate" not in words or _NOT_SUPPLY_RATE & set(words):
+        return None
+    side = [w for w in words if w in SUPPLY_RATE_KEYS]
+    return SUPPLY_RATE_KEYS[side[0]] if len(side) == 1 else None
+
+
+def supply_rate_columns(rows: list, header_index: int) -> dict[str, int]:
+    """Columns of the OC / CC supply rates: named on the header row (rows[header_index]), on the
+    sub-header row below it, or on one of the few rows above it. The header row wins.
+    A heading merged over sub-headings counts as their joint name: "OC RATE" over "SUPPLY |
+    INSTALLATION" is "OC RATE SUPPLY" and "OC RATE INSTALLATION" (see combined_headers)."""
+    order = [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]
+    grid = [list(r or ()) for r in rows]
+    found: dict[str, int] = {}
+    names = []
+    for idx in order:
+        if 0 <= idx < len(grid):
+            names.append(grid[idx])
+            if idx + 1 < len(grid):
+                names.append(combined_headers(grid, idx))
+    for cells in names:
+        for i, v in enumerate(cells):
+            key = supply_rate_key(v)
+            if key and key not in found and i not in found.values():
+                found[key] = i
+    return found
+
+
 def role_score(header: str, role: str) -> float:
     """1.0 for a known name, 0.7 when a known name starts the header, else 0."""
     h = norm_header(header)

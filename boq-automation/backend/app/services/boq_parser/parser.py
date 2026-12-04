@@ -13,6 +13,7 @@ from pathlib import Path
 
 import re
 
+from app.services.boq_parser import billing
 from app.services.boq_parser.eligibility import quantity_state
 from app.services.boq_parser.layout import detect_layout, validate_layout
 from app.services.boq_parser.locations import Location, LocationPlan, find_plan
@@ -92,6 +93,12 @@ class BoqRow:
     # A rate or amount above 0 on the row (generic BOQs). With the cost column of the Kytes template,
     # this lets a quantity of "RO" (rate only) or 0 still be mapped (see eligibility.check_row).
     priced: bool = False
+    # Why the row is marked non-billable ("" = it is not): a BOQ item so marked, itself or by a
+    # heading above it, is never mapped (see billing.py).
+    non_billable: str = ""
+    # For a non-billable row: sheet rows of the BOQ items it belongs to, the likeliest first (those
+    # under "BASIC", then the main item). The final BOQ takes its Cost Sheet Type from them.
+    nb_owners: list[int] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -115,6 +122,87 @@ class SalesLine:
     @property
     def is_mapped(self) -> bool:
         return bool(self.children)
+
+
+def mark_non_billable(lines: list["SalesLine"], by_heading: bool = True) -> None:
+    """Settle which BOQ items are non-billable: marked themselves or, where headings state the
+    hierarchy (by_heading: the Sales BOM template), under a heading that is. A client BOQ's
+    non-billable headings are followed row by row instead (NonBillableBlocks)."""
+    before: SalesLine | None = None
+    for line in lines:
+        x = line.row
+        if not x.non_billable and any(billing.in_text(t) for t in [x.description or x.item_brief, *x.specs]):
+            x.non_billable = f"{billing.LABEL}: its description says so"
+        if by_heading:
+            if not x.non_billable:
+                head = next((a for a in line.ancestors
+                             if a.non_billable or billing.in_heading(a.description or a.item_brief)), None)
+                if head is not None:
+                    x.non_billable = billing.under(head.description or head.item_brief)
+            for r in [x, *line.ancestors]:
+                if before is not None and not r.nb_owners and (r.non_billable or billing.in_heading(r.description)):
+                    r.nb_owners = [before.row.row]
+        if not x.non_billable:
+            before = line
+
+
+class NonBillableBlocks:
+    """The non-billable headings of a client BOQ, followed down the sheet.
+
+    Such BOQs repeat "main item / BASIC / item / NON BILLABLE / items / blank row / next item".
+    A block opened by a non-billable heading ends when another heading takes its place, at the next
+    numbered row outside it and, for a heading with no number of its own, at the blank row after
+    its items: what follows is billable again, wherever it sits under the headings."""
+
+    def __init__(self):
+        self.head: BoqRow | None = None
+        self.serial = ""
+        self.owners: list[int] = []
+        self.items = 0
+        self.group: list[tuple[int, bool]] = []  # billable items since the last numbered one: (row, under BASIC)
+
+    def _close(self) -> None:
+        if self.head is not None:
+            self.head, self.group = None, []
+
+    def _owners(self) -> list[int]:
+        basic = [r for r, b in reversed(self.group) if b]
+        return basic + [r for r, b in reversed(self.group) if not b]
+
+    def blank(self) -> None:
+        if self.head is not None and not self.serial and self.items:
+            self._close()
+
+    def new_sheet(self) -> None:
+        self._close()
+        self.group = []
+
+    def row(self, row: "BoqRow", serial: str, is_line: bool, headings: list["BoqRow"]) -> None:
+        """Called for each heading and item with the headings now open above it."""
+        numbered = bool(DOTTED_RE.match(serial))
+        if self.head is not None and self.head is not row:
+            left = not any(h is self.head for h in headings) and not is_line
+            outside = numbered and not (self.serial and serial.startswith(self.serial.rstrip(".") + "."))
+            if left or outside:
+                self._close()
+        if self.head is None and not is_line and (row.non_billable or billing.in_heading(row.description)):
+            self.head, self.serial, self.items = row, serial if numbered else "", 0
+            self.owners = [] if self.serial else self._owners()
+            row.non_billable = row.non_billable or f"{billing.LABEL}: its heading says so"
+            row.nb_owners = list(self.owners)
+            return
+        if self.head is not None:
+            row.non_billable = row.non_billable or billing.under(self.head.description)
+            row.nb_owners = list(self.owners)
+            self.items += is_line
+            return
+        if numbered or (not is_line and _is_title(row.description) and not BASIC_RE.match(row.description)):
+            self.group = []
+        if is_line:
+            if row.non_billable or billing.in_text(row.description):
+                row.nb_owners = self._owners()
+            else:
+                self.group.append((row.row, any(BASIC_RE.match(h.description) for h in headings)))
 
 
 def link_siblings(lines: list["SalesLine"]) -> None:
@@ -258,6 +346,9 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
             class_name=_s(at(v, "ClassName")), item_no=_s(at(v, "Item No.")),
             **_unit_qty(at(v, "Qty UOM"), at(v, "Billable Qty"), learned),
         ))
+        if any(billing.in_cell(at(v, n)) for n in ("Item Type", "Qty UOM", "Billable Qty", "Cost Sheet Type",
+                                                   "Remarks", "Cust Ref No.")):
+            rows[-1].non_billable = f"{billing.LABEL}: its row is marked non-billable"
     if by_order and rows:
         _number_by_order(rows)
         warnings.append("Unique No is blank on every row (not yet numbered by Kytes); the BOQ hierarchy "
@@ -299,6 +390,7 @@ def parse_boq(path: str | Path, sheet: str = "Sales BOM", layout: dict | None = 
             owner.children.append(x)
             owner.last_row = max(owner.last_row, x.row)
     link_siblings(lines)
+    mark_non_billable(lines)
     return ParsedBoq(sheet, header_row, rows, lines, warnings, {"format": "sales_bom", "sheet": sheet,
                                                                 "header_row": header_row})
 
@@ -310,6 +402,7 @@ TOTAL_RE = re.compile(r"^\s*(grand\s+|sub[\s-]*|page\s+)?total\b|carried\s+(forw
 SPEC_RE = re.compile(r"^\s*([-•*>]|(make|model|brand|capacity|size|rating|type|note|nb|remarks?|refrigerant|"
                      r"power\s+supply|airflow|warranty)\b\s*[:\-])", re.I)
 DOTTED_RE = re.compile(r"^\d+(\.\d+)*\.?$")
+BASIC_RE = re.compile(r"^\s*basic\b.{0,25}$", re.I)
 
 
 def _num(v) -> float | None:
@@ -367,6 +460,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     warnings: list[str] = []
     stack: list[tuple[int, BoqRow, bool]] = []  # open headings: (level, row, numbered or a TITLE)
     prev_kind = ""
+    blocks = NonBillableBlocks()
     last_line: SalesLine | None = None
     has_qty = "quantity" in cols
     data = list(ws.iter_rows(min_row=header_row + 1, values_only=True))
@@ -410,6 +504,8 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             last_line.last_row = r
             prev_kind = "component"
             continue
+        if all(x in (None, "") or (isinstance(x, str) and not x.strip()) for x in v):
+            blocks.blank()
         if not desc or desc.replace(".", "").isdigit():
             continue
         if _s(at(v, "group")):
@@ -419,6 +515,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                          item_no="")
             rows.append(row)
             stack[:] = [(-1, row, True)]
+            blocks.new_sheet()
             last_line, prev_kind = None, "heading"
             continue
         if TOTAL_RE.search(desc):
@@ -449,6 +546,8 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         row = BoqRow(row=r, unique_no=serial or f"R{r}", parent_no="", cust_ref=serial, item_brief="",
                      description=desc, sales_item="Y" if is_line else "N",
                      cost_sheet_type=_s(at(v, "cost_sheet_type")), cost=0.0, class_name="", item_no="", **uq)
+        if any(billing.in_cell(x) for i, x in enumerate(v) if i != cols["description"]):
+            row.non_billable = f"{billing.LABEL}: its row is marked non-billable"
         row.qty_from_locations, row.column_qty = from_locations, column_qty
         row.priced = bool((rate and rate > 0) or (amount and amount > 0))
         rows.append(row)
@@ -460,6 +559,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
                 line.children.append(BoqRow(r, f"{row.unique_no}.*", row.unique_no, "", "", "", "N",
                                             _s(at(v, "cost_sheet_type")).splitlines()[0] if _s(at(v, "cost_sheet_type")) else "",
                                             0, unit, 0, component_class(no), no))
+            blocks.row(row, serial, True, [a for _, a, _ in stack])
             lines.append(line)
             last_line, prev_kind = line, "line"
             continue
@@ -484,6 +584,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         while stack and stack[-1][0] >= level:
             stack.pop()
         row.parent_row = stack[-1][1].row if stack else 0
+        blocks.row(row, serial, False, [a for _, a, _ in stack])
         stack.append((level, row, _serial_level(serial) is not None or _is_title(desc)))
         prev_kind = "heading"
 
@@ -494,6 +595,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
     if plan is not None:
         plan = _assign_figures(plan, lines, row_figures, figure_problems, warnings)
     link_siblings(lines)
+    mark_non_billable(lines, by_heading=False)
     return ParsedBoq(ws.title, header_row, rows, lines, warnings, layout, locations=plan)
 
 

@@ -9,7 +9,7 @@ import {
   COST_SHEET_TIP, Disclosure, Drawer, Empty, engineName, ErrorNote, Guide, InfoTip, MetricStrip, Modal, PageHeader, Progress,
   Spinner, Status,
 } from "../components/ui";
-import { inScope, live, lineStatus, missingUnitQty, zeroSkipped } from "../utils/status";
+import { inScope, live, lineStatus, nonBillable, missingUnitQty, zeroSkipped } from "../utils/status";
 
 function RunSettings({ onStarted, onCancel }) {
   const { options, boqId, masterId } = useWork();
@@ -115,11 +115,17 @@ function LineDrawer({ d, onClose }) {
   const ms = live(d);
   return (
     <Drawer title={d.description} subtitle={`Row ${d.row_number} · ${d.cost_sheet_type}`} onClose={onClose}
-      footer={missingUnitQty(d) ? undefined : <button className="btn btn-primary" onClick={() => navigate(to(`/review?line=${d.id}`))}>Review this line <ArrowRight size={15} /></button>}>
+      footer={missingUnitQty(d) || nonBillable(d) ? undefined : <button className="btn btn-primary" onClick={() => navigate(to(`/review?line=${d.id}`))}>Review this line <ArrowRight size={15} /></button>}>
       {d.context.length > 0 && <p className="mb-5 text-sm text-slate-500">Under: {d.context[0]}</p>}
       {d.flagged && d.flag_note && (
         <div className="mb-5 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <AlertTriangle size={15} className="mt-0.5 shrink-0" />{d.flag_note}
+        </div>
+      )}
+      {nonBillable(d) && (
+        <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+          <div className="font-medium text-slate-900">Not mapped</div>
+          <div className="mt-0.5">{d.skip_reason}. It stays in the BOQ without components.</div>
         </div>
       )}
       {missingUnitQty(d) && (
@@ -258,7 +264,7 @@ export default function MappingPage() {
     return () => { live = false; };
   }, [job?.id, job?.status, descs]);
   const pct = (v) => (v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`);
-  const listed = useMemo(() => descs.filter((d) => inScope(d) || missingUnitQty(d)), [descs]);
+  const listed = useMemo(() => descs.filter((d) => inScope(d) || missingUnitQty(d) || nonBillable(d)), [descs]);
   const rows = showAll ? descs : listed;
   const hidden = descs.length - listed.length;
 

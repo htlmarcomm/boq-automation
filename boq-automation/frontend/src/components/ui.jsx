@@ -64,7 +64,7 @@ const STATUS = {
   review: ["Review required", "bg-warn"], auto_approved: ["Added automatically", "bg-ok"], partial: ["Partly matched", "bg-warn"], pending: ["Pending", "bg-slate-400"], queued: ["Queued", "bg-slate-400"],
   running: ["Running", "bg-brand-500"], processing: ["Processing", "bg-brand-500"],
   unmatched: ["Unmatched", "bg-danger"], rejected: ["Rejected", "bg-danger"], failed: ["Failed", "bg-danger"],
-  skipped: ["Out of scope", "bg-slate-300"], preserved: ["Already mapped", "bg-slate-300"],
+  skipped: ["Out of scope", "bg-slate-300"], non_billable: ["Non-billable", "bg-slate-300"], preserved: ["Already mapped", "bg-slate-300"],
   incomplete: ["Skipped – Unit/Qty missing", "bg-slate-400"],
   scope_review: ["Review – outside this run's scope", "bg-warn"],
   indexed: ["Indexed", "bg-ok"], duplicate: ["Duplicate", "bg-slate-400"],

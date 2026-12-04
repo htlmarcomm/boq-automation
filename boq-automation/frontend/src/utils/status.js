@@ -4,6 +4,7 @@ export function lineStatus(d) {
   if (d.status === "skipped") return "skipped";
   if (d.status === "incomplete") return "incomplete";
   if (d.status === "zero") return "zero";
+  if (d.status === "non_billable") return "non_billable";
   if (d.status === "mapped") return "preserved";
   const ms = live(d);
   if (d.status === "scope_review" && !ms.length) return "scope_review";
@@ -22,7 +23,9 @@ export function componentStatus(m) {
 /** Needs a human: anything not fully approved, flagged or with a gap. The exceptions queue. */
 export const needsReview = (d) => inScope(d) && lineStatus(d) !== "approved";
 
-export const inScope = (d) => !["skipped", "mapped", "incomplete", "zero"].includes(d.status);
+export const inScope = (d) => !["skipped", "mapped", "incomplete", "zero", "non_billable"].includes(d.status);
+/** Marked non-billable in the BOQ: kept in it, never given components. */
+export const nonBillable = (d) => d.status === "non_billable";
 /** Skipped because its own unit or quantity is missing or invalid: never gets components. */
 export const missingUnitQty = (d) => d.status === "incomplete";
 /** Skipped because its quantity or unit is 0: not mapped, not reviewed, not a failure. */

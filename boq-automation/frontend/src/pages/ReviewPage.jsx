@@ -14,7 +14,7 @@ import {
   Progress, Segmented, Spinner, Status,
 } from "../components/ui";
 import GapsPanel from "../components/GapsPanel";
-import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, needsReview, zeroSkipped } from "../utils/status";
+import { approvalText, componentStatus, inScope, lineStatus, live, missingUnitQty, needsReview, nonBillable, zeroSkipped } from "../utils/status";
 
 const EXTRA_FILTERS = [
   ...["Highside Supply", "Highside Installation", "Lowside Supply", "Lowside Installation"].map((t) => (
@@ -768,12 +768,16 @@ export default function ReviewPage() {
               <p className="mt-4 text-xs text-slate-500">{descs.filter(missingUnitQty).length} BOQ item{descs.filter(missingUnitQty).length > 1 ? "s were" : " was"} skipped
                 because the unit or quantity is missing; they get no components. <Link className="underline" to={to("/mapping")}>See them on the mapping page</Link>.</p>
             )}
+            {descs.some(nonBillable) && (
+              <p className="mt-1 text-xs text-slate-500">{descs.filter(nonBillable).length} item{descs.filter(nonBillable).length > 1 ? "s are" : " is"} marked
+                non-billable; no components are added to {descs.filter(nonBillable).length > 1 ? "them" : "it"}.</p>
+            )}
             {descs.some(zeroSkipped) && (
               <p className="mt-1 text-xs text-slate-500">{descs.filter(zeroSkipped).length} item{descs.filter(zeroSkipped).length > 1 ? "s were" : " was"} skipped
                 because the quantity or unit is 0; no components are added to {descs.filter(zeroSkipped).length > 1 ? "them" : "it"}.</p>
             )}
-            {descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length > 0 && (
-              <p className="mt-1 text-xs text-slate-400">{descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length} other line(s) outside this run's scope or already mapped are left unchanged.</p>
+            {descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length - descs.filter(nonBillable).length > 0 && (
+              <p className="mt-1 text-xs text-slate-400">{descs.length - scoped.length - descs.filter(missingUnitQty).length - descs.filter(zeroSkipped).length - descs.filter(nonBillable).length} other line(s) outside this run's scope or already mapped are left unchanged.</p>
             )}
           </>
         )}

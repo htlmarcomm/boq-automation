@@ -16,7 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.tables import BOQDescription, MappingApproval, ProcessingHistory
 
-NOT_ELIGIBLE = ("skipped", "mapped", "zero", "incomplete")  # out of scope, already mapped, nothing to map
+NOT_ELIGIBLE = ("skipped", "mapped", "zero", "incomplete", "non_billable")  # out of scope, already mapped, nothing to map
 MAPPED = ("matched", "partial")
 
 

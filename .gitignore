@@ -7,3 +7,6 @@ ITEM MASTER Component.xlsx
 
 # Excel lock files (created while a workbook is open)
 ~$*
+
+# Uploaded BOQs and exports (client files): moved to the server with Export-BoqData.ps1, never via git
+data/

@@ -1,0 +1,85 @@
+# Keeps trying to create the free Oracle ARM server (boq-server) every 10 minutes, day and night.
+# When it succeeds it e-mails you (the run is marked "failed" on purpose so GitHub sends the e-mail),
+# shows the public IP in the run summary, and switches itself off.
+name: Oracle server retry
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: "True"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install Oracle CLI
+        run: pip install --quiet oci-cli
+
+      - name: Sign in to Oracle
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+          SSH_PUB: ${{ secrets.SSH_PUB }}
+        run: |
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem
+          printf '%s\n' "$SSH_PUB" > ~/.oci/ssh.pub
+          chmod 600 ~/.oci/key.pem
+          cat > ~/.oci/config <<CFG
+          [DEFAULT]
+          user=$OCI_USER
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY
+          region=ap-mumbai-1
+          key_file=$HOME/.oci/key.pem
+          CFG
+          chmod 600 ~/.oci/config
+          echo "OCI_T=$OCI_TENANCY" >> "$GITHUB_ENV"
+
+      - name: Try to create the server
+        run: |
+          set -u
+          T="$OCI_T"
+          show_ip() {
+            IP=$(oci compute instance list-vnics --instance-id "$1" --query 'data[0]."public-ip"' --raw-output)
+            echo "## boq-server is ready. Public IP: $IP" >> "$GITHUB_STEP_SUMMARY"
+            echo "PUBLIC IP: $IP"
+            gh workflow disable "${{ github.workflow }}" -R "${{ github.repository }}" || true
+          }
+          # Already created (by this workflow or by Cloud Shell)? Then just report it and stop.
+          EXISTING=$(oci compute instance list --compartment-id "$T" --display-name boq-server \
+            --query 'data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`] | [0].id' --raw-output)
+          if [[ "$EXISTING" == ocid1.instance* ]]; then show_ip "$EXISTING"; exit 0; fi
+
+          AD=$(oci iam availability-domain list --compartment-id "$T" --query 'data[0].name' --raw-output)
+          SUB=$(oci network subnet list --compartment-id "$T" --all --query 'data[?"prohibit-public-ip-on-vnic"==`false`] | [0].id' --raw-output)
+          IMG=$(oci compute image list --compartment-id "$T" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" \
+            --shape VM.Standard.A1.Flex --sort-by TIMECREATED --sort-order DESC \
+            --query 'data[?!contains("display-name",`Minimal`)] | [0].id' --raw-output)
+
+          SIZES=("4 24" "2 12" "1 6")
+          set -- ${SIZES[$(( ${{ github.run_number }} % 3 ))]}
+          echo "Trying $1 OCPU / $2 GB"
+          ID=$(oci compute instance launch --no-retry --availability-domain "$AD" --compartment-id "$T" \
+            --shape VM.Standard.A1.Flex --shape-config "{\"ocpus\":$1,\"memoryInGBs\":$2}" \
+            --image-id "$IMG" --subnet-id "$SUB" --assign-public-ip true --display-name boq-server \
+            --boot-volume-size-in-gbs 100 --ssh-authorized-keys-file ~/.oci/ssh.pub \
+            --query data.id --raw-output 2>err.txt) || true
+          if [[ "$ID" == ocid1.instance* ]]; then
+            sleep 90
+            show_ip "$ID"
+            echo "::error::SERVER CREATED ($1 OCPU / $2 GB). See the run summary for the IP."
+            exit 1   # on purpose: makes GitHub e-mail you
+          fi
+          if grep -qi capacity err.txt; then echo "No capacity yet. Next try in about 10 minutes."
+          elif grep -qi "too many" err.txt; then echo "Throttled this time. Next try in about 10 minutes."
+          else echo "::warning::Unexpected error:"; cat err.txt; fi

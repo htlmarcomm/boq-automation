@@ -1,20 +1,26 @@
-# Keeps trying to create the free Oracle ARM server (boq-server) every 10 minutes, day and night.
+# Keeps trying to create the free Oracle ARM server (boq-server): one run retries every 3 minutes
+# for about 5.5 hours, then starts the next run itself, so it keeps going on its own until it gets a
+# server (then it switches itself off). Start it once with "Run workflow"; the schedule is a backup.
 # When it succeeds it e-mails you (the run is marked "failed" on purpose so GitHub sends the e-mail),
 # shows the public IP in the run summary, and switches itself off.
 name: Oracle server retry
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "30 */6 * * *"
   workflow_dispatch: {}
 
 permissions:
   actions: write
 
+concurrency:
+  group: oracle-retry
+  cancel-in-progress: false
+
 jobs:
   create:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 350
     env:
       OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: "True"
       GH_TOKEN: ${{ github.token }}
@@ -67,19 +73,26 @@ jobs:
             --query 'data[?!contains("display-name",`Minimal`)] | [0].id' --raw-output)
 
           SIZES=("4 24" "2 12" "1 6")
-          set -- ${SIZES[$(( ${{ github.run_number }} % 3 ))]}
-          echo "Trying $1 OCPU / $2 GB"
-          ID=$(oci compute instance launch --no-retry --availability-domain "$AD" --compartment-id "$T" \
-            --shape VM.Standard.A1.Flex --shape-config "{\"ocpus\":$1,\"memoryInGBs\":$2}" \
-            --image-id "$IMG" --subnet-id "$SUB" --assign-public-ip true --display-name boq-server \
-            --boot-volume-size-in-gbs 100 --ssh-authorized-keys-file ~/.oci/ssh.pub \
-            --query data.id --raw-output 2>err.txt) || true
-          if [[ "$ID" == ocid1.instance* ]]; then
-            sleep 90
-            show_ip "$ID"
-            echo "::error::SERVER CREATED ($1 OCPU / $2 GB). See the run summary for the IP."
-            exit 1   # on purpose: makes GitHub e-mail you
-          fi
-          if grep -qi capacity err.txt; then echo "No capacity yet. Next try in about 10 minutes."
-          elif grep -qi "too many" err.txt; then echo "Throttled this time. Next try in about 10 minutes."
-          else echo "::warning::Unexpected error:"; cat err.txt; fi
+          END=$(( $(date +%s) + 330*60 ))
+          n=0
+          while [ "$(date +%s)" -lt "$END" ]; do
+            set -- ${SIZES[$((n % 3))]}; n=$((n+1))
+            ID=$(oci compute instance launch --no-retry --availability-domain "$AD" --compartment-id "$T" \
+              --shape VM.Standard.A1.Flex --shape-config "{\"ocpus\":$1,\"memoryInGBs\":$2}" \
+              --image-id "$IMG" --subnet-id "$SUB" --assign-public-ip true --display-name boq-server \
+              --boot-volume-size-in-gbs 100 --ssh-authorized-keys-file ~/.oci/ssh.pub \
+              --query data.id --raw-output 2>err.txt) || true
+            if [[ "$ID" == ocid1.instance* ]]; then
+              sleep 90
+              show_ip "$ID"
+              echo "::error::SERVER CREATED ($1 OCPU / $2 GB). See the run summary for the IP."
+              exit 1   # on purpose: makes GitHub e-mail you
+            fi
+            if grep -qi capacity err.txt; then r="no capacity"
+            elif grep -qi "too many" err.txt; then r="throttled"
+            else r="error: $(grep -i '"message"' err.txt | head -1)"; fi
+            echo "$(TZ=Asia/Kolkata date '+%H:%M') try $n ($1 OCPU / $2 GB): $r"
+            sleep 180
+          done
+          echo "No server this round. Starting the next run automatically."
+          gh workflow run oracle-retry.yml -R "${{ github.repository }}" --ref "${{ github.ref_name }}"

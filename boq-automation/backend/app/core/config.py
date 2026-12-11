@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # The Kytes template's sheets are password protected. True (default): the exported file has the
     # protection removed so it can be edited after download. False: the template's protection is kept.
     kytes_unprotect: bool = True
+    # True (default): the Kytes export is written twice over, once under a "Supply" heading with only
+    # the supply components and once under an "Installation" heading with only the installation ones
+    # (a BOQ item with both kinds appears in both). False: one tree, each item with all its components.
+    kytes_split_supply_installation: bool = True
 
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-opus-5-5"

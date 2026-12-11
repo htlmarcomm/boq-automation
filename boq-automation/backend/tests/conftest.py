@@ -27,6 +27,9 @@ os.environ["EXCLUDED_TERMS"] = ""  # likewise Multikit; tests/test_mapping_rules
 # tests/test_engineering_mapping.py turns evidence-based auto-approval on per run.
 os.environ["AUTO_APPROVE_ENABLED"] = "false"
 os.environ["ADD_ALL_MATCHES"] = "false"
+# The general suite checks the Kytes export as one tree; tests/test_kytes_supply_installation.py
+# turns the Supply / Installation groups on.
+os.environ["KYTES_SPLIT_SUPPLY_INSTALLATION"] = "false"
 
 
 @pytest.fixture(scope="session")

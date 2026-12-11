@@ -1,0 +1,149 @@
+"""Kytes export in two groups: every BOQ item with its supply components under "Supply", and again with
+its installation components under "Installation" (KYTES_SPLIT_SUPPLY_INSTALLATION, on by default).
+
+An item with both kinds is in both groups, one with a single kind only in that group, and each group
+repeats the BOQ's own structure, location groups included. The CC rate is never counted twice."""
+import openpyxl
+import pytest
+
+from app.core.config import Settings
+from app.services.boq_parser.parser import parse_boq
+from app.services.excel_export import kytes
+
+HEAD = ["Unique No", "ParentUniqueNo", "Cust Ref No", "Item Brief", "Description", "Sales Item", "Cost Sheet Type",
+        "Billable Qty", "Design Qty", "Non Billable Qty", "Qty", "Qty UOM", "Cost", "Selling Rate", "Internal Ref No.",
+        "Markup", "Markup Value", "Total Cost", "Total Selling Price", "ClassName", "Item No.", "Item Type",
+        "Payment Term"]
+
+
+@pytest.fixture(autouse=True)
+def split_on(monkeypatch):
+    monkeypatch.setattr(kytes, "get_settings", lambda: Settings(kytes_split_supply_installation=True))
+
+
+@pytest.fixture
+def template(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sales BOM"
+    ws["A1"] = "Kytes"
+    for c, h in enumerate(HEAD, 1):
+        ws.cell(2, c, h)
+    wb.save(tmp_path / "template.xlsx")
+    return kytes.load_template(tmp_path / "template.xlsx")
+
+
+def client_boq(path, header, body):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "BOQ"
+    ws["A1"] = "Tower 2 HVAC - Bill of Quantities"
+    for c, h in enumerate(header, 1):
+        ws.cell(3, c, h)
+    for r, row in enumerate(body, 4):
+        for c, v in enumerate(row, 1):
+            ws.cell(r, c, v)
+    wb.save(path)
+    return path
+
+
+def comp(no, brief, cost_sheet_type, cost=0):
+    return {"item_no": no, "item_brief": brief, "cost_sheet_type": cost_sheet_type, "cost": cost,
+            "class_name": "Installation" if "Installation" in cost_sheet_type else "Component"}
+
+
+def convert(source, template, out, approved_by_text):
+    parsed = parse_boq(source, "BOQ")
+    approved = {l.row.row: v for l in parsed.lines for k, v in approved_by_text.items() if l.row.text.startswith(k)}
+    lines = {l.row.row: kytes.LineData(l.row.row, "matched", l.row.text, l.row.uom, l.row.billable_qty, set(),
+                                       approved.get(l.row.row, []), 0) for l in parsed.lines}
+    rows, info = kytes.build_rows(parsed, source, lines, "Test Project", {}, template)
+    written = kytes.write_workbook(template, rows, out)
+    return rows, info, kytes.verify(template, out, rows, parsed, lines, written)
+
+
+def group(rows, name):
+    at = next(i for i, r in enumerate(rows) if r.origin == "activity" and r.text == name)
+    inside = set()
+    for i, r in enumerate(rows):
+        p = r.parent
+        while p is not None and p != at:
+            p = rows[p].parent
+        if p == at:
+            inside.add(i)
+    return [rows[i] for i in sorted(inside)]
+
+
+RATES = ["S.No", "Description", "Unit", "Qty", "OC Rate Supply", "OC Rate Installation", "CC Rate Supply",
+         "CC Rate Installation"]
+RATE_ROWS = [
+    ("A", "HVAC WORKS"),
+    ("1", "VRV indoor unit 2 TR", "Nos", 3, 800, 100, 1000, 150),
+    ("2", "Cable 4C x 6 sqmm", "MTR", 10, 90, None, 120, None),
+    ("3", "Testing and commissioning", "LS", 1, None, 500, None, 800),
+    ("4", "Item not mapped", "Nos", 2, None, None, None, None),
+]
+RATE_MAP = {"VRV": [comp("S1", "VRV IDU", "Highside Supply", 700), comp("I1", "IDU install", "Highside Installation")],
+            "Cable": [comp("S3", "Cable", "Lowside Supply")],
+            "Testing": [comp("I4", "T&C", "Highside Installation")]}
+
+
+def test_supply_and_installation_groups(template, tmp_path):
+    rows, info, result = convert(client_boq(tmp_path / "b.xlsx", RATES, RATE_ROWS), template, tmp_path / "o.xlsx",
+                                 RATE_MAP)
+    assert result["ok"], result["errors"]
+    assert info["activity_split"]
+    assert [r.text for r in rows if r.parent == 0] == ["Supply", "Installation"]
+    supply, install = group(rows, "Supply"), group(rows, "Installation")
+    items = lambda g: [r.text for r in g if r.kind == "item"]
+    assert items(supply) == ["VRV indoor unit 2 TR", "Cable 4C x 6 sqmm", "Item not mapped"]
+    assert items(install) == ["VRV indoor unit 2 TR", "Testing and commissioning"]
+    assert all(kytes.component_side(r) == "supply" for r in supply if r.kind == "component")
+    assert all(kytes.component_side(r) == "installation" for r in install if r.kind == "component")
+    assert [r.text for r in supply if r.kind == "section"] == ["HVAC WORKS"]  # the BOQ's headings, in each group
+
+
+def test_the_cc_rate_is_divided_never_counted_twice(template, tmp_path):
+    rows, _, result = convert(client_boq(tmp_path / "b.xlsx", RATES, RATE_ROWS), template, tmp_path / "o.xlsx",
+                              RATE_MAP)
+    assert result["ok"], result["errors"]
+    vrv = [r for r in rows if r.kind == "item" and r.text.startswith("VRV")]
+    assert [(r.side, r.selling_rate) for r in vrv] == [("supply", 1000), ("installation", 150)]
+    one_kind = {r.text: r.selling_rate for r in rows if r.kind == "item" and not r.text.startswith("VRV")}
+    assert one_kind["Cable 4C x 6 sqmm"] == 120 and one_kind["Testing and commissioning"] == 800
+    costs = {r.item_no: r.cost for r in rows if r.kind == "component"}
+    assert costs == {"S1": 800, "I1": 100, "S3": 90, "I4": 500}  # OC rates on the components, as before
+
+
+def test_an_undivided_rate_stays_with_supply(template, tmp_path):
+    src = client_boq(tmp_path / "b.xlsx", ["S.No", "Description", "Unit", "Qty", "Rate"],
+                     [("A", "WORKS"), ("1", "Chiller 200 TR", "Nos", 2, 9000)])
+    rows, _, result = convert(src, template, tmp_path / "o.xlsx",
+                              {"Chiller": [comp("S", "Chiller", "Highside Supply"),
+                                           comp("I", "Chiller install", "Highside Installation")]})
+    assert result["ok"], result["errors"]
+    assert [(r.side, r.selling_rate) for r in rows if r.kind == "item"] == [("supply", 9000), ("installation", 0)]
+
+
+def test_each_group_keeps_the_location_groups(template, tmp_path):
+    src = client_boq(tmp_path / "b.xlsx", ["S.No", "Description", "Unit", "L1", "L2", "Total Qty", "Rate"],
+                     [("A", "PIPING"), ("1", "Copper piping 15.88 mm", "RM", 25, 40, 65, 400),
+                      ("2", "Duct installation", "SQM", 5, 15, 20, 1200)])
+    rows, _, result = convert(src, template, tmp_path / "o.xlsx",
+                              {"Copper": [comp("S1", "Copper pipe", "Highside Supply"),
+                                          comp("I1", "Copper laying", "Highside Installation")],
+                               "Duct": [comp("I3", "Duct fixing", "Lowside Installation")]})
+    assert result["ok"], result["errors"]
+    supply, install = group(rows, "Supply"), group(rows, "Installation")
+    located = lambda g: [(r.location, r.text[:6], r.qty) for r in g if r.kind == "item"]
+    assert located(supply) == [("L1", "Copper", 25), ("L2", "Copper", 40)]
+    assert located(install) == [("L1", "Copper", 25), ("L1", "Duct i", 5), ("L2", "Copper", 40), ("L2", "Duct i", 15)]
+
+
+def test_off_keeps_one_tree(template, tmp_path, monkeypatch):
+    monkeypatch.setattr(kytes, "get_settings", lambda: Settings(kytes_split_supply_installation=False))
+    rows, info, result = convert(client_boq(tmp_path / "b.xlsx", RATES, RATE_ROWS), template, tmp_path / "o.xlsx",
+                                 RATE_MAP)
+    assert result["ok"], result["errors"]
+    assert not info["activity_split"] and not any(r.origin == "activity" for r in rows)
+    assert sum(1 for r in rows if r.kind == "item") == 4

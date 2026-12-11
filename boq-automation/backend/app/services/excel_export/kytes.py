@@ -29,7 +29,7 @@ from lxml import etree
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from app.core.config import get_settings
-from app.core.cost_sheets import REGISTRY
+from app.core.cost_sheets import REGISTRY, type_for
 from app.services.boq_parser.categories import same_name
 from app.services.boq_parser.layout import ABOVE_HEADER, norm_header, rate_columns
 from app.services.boq_parser.parser import CHILD_CLASSES, ParsedBoq, component_class, derive_parent, parse_boq
@@ -281,6 +281,9 @@ class KRow:
     section_name: str = ""
     location: str = ""  # the floor / level group the row is written in ("" = not location-wise)
     category: bool = False  # the heading of a category of a BOQ processed as several worksheets
+    side: str = ""  # supply | installation: the Supply or Installation group the row is written in
+    rate_supply: float | int | None = None  # the BOQ item's CC supply rate, when the BOQ divides its CC rate
+    rate_install: float | int | None = None  # the BOQ item's CC installation rate, likewise
 
 
 @dataclass
@@ -672,7 +675,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                     item_type="" if generic else source_item_type(x.row),
                     design_qty=None if generic else _num((extra.get(x.row) or {}).get("design_qty")),
                     nb_qty=None if generic else _num((extra.get(x.row) or {}).get("non_billable_qty")),
-                    source_row=x.row, source_ref=x.unique_no)
+                    source_row=x.row, source_ref=x.unique_no,
+                    rate_supply=oc_cc(x.row, "cc_supply"), rate_install=oc_cc(x.row, "cc_install"))
         index_of[x.row] = len(rows)
         rows.append(item)
         add_line_components(line, index_of[x.row], data, item)
@@ -702,13 +706,16 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
     if plan is not None and split_lines:
         rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines},
                                {x.row: x.breakdown_of for x in parsed.rows if getattr(x, "breakdown_of", 0)})
+    split_activity = get_settings().kytes_split_supply_installation
+    if split_activity:
+        rows[:] = _by_activity(rows)
     numbering = _number(rows, project_name, generic, parsed, line_rows)
     for i, r in enumerate(rows):  # the heading each row sits under (a location group is not a heading)
-        if r.kind == "section" and r.origin != "location":
+        if r.kind == "section" and r.origin not in ("location", "activity"):
             r.section_name = r.text
             continue
         p = r.parent
-        while p is not None and (rows[p].kind != "section" or rows[p].origin == "location"):
+        while p is not None and (rows[p].kind != "section" or rows[p].origin in ("location", "activity")):
             p = rows[p].parent
         r.section_name = rows[p].text if p is not None else ""
     uom_changes: dict[tuple[str, str], int] = {}
@@ -726,6 +733,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         elif r.uom and not ok:
             unknown_uoms[r.uom] = unknown_uoms.get(r.uom, 0) + 1
     info = {"errors": errors, "warnings": warnings_, "numbering": numbering,
+            "activity_split": split_activity,
             "locations": {"names": [n for k, n in enumerate(plan.names)
                                     if any(plan.quantities[r][k] > 0 for r in split_lines)] if plan else [],
                           "source": plan.describe() if plan else "",
@@ -858,6 +866,100 @@ def _by_location(rows: list[KRow], names: list[str], figures: dict[int, list[flo
         for i in starts:
             if keep(i):
                 copy(i, at, keep, name, k)
+    return out
+
+
+ACTIVITY_HEADINGS = {"supply": "Supply", "installation": "Installation"}
+
+
+def component_side(r: KRow) -> str:
+    """The group a component is written in: Installation for an installation type, Supply otherwise."""
+    return "installation" if _is_installation(r.work_type, r.class_name) else "supply"
+
+
+def item_sides(item: KRow, kinds: list[str]) -> list[str]:
+    """The groups a BOQ item is written in, from the kinds of its components (component_side): Supply,
+    Installation or both. An item with no component goes by its own Cost Sheet Type, Supply when it
+    has none."""
+    if kinds:
+        return [s for s in ("supply", "installation") if s in kinds]
+    return ["installation" if _is_installation(item.work_type) else "supply"]
+
+
+def _by_activity(rows: list[KRow]) -> list[KRow]:
+    """Write the final BOQ twice over: a "Supply" group with only the supply components, then an
+    "Installation" group with only the installation ones.
+
+    Each group repeats the whole BOQ as it stands (headings, items, location groups and quantities),
+    keeping only the items that have a component of its kind: an item with both kinds is in both
+    groups, an item with one kind only in that group (with no component, by its own type, see
+    item_sides). An item's own Cost Sheet Type follows its group (Highside Supply under Supply is
+    Highside Installation under Installation). Headings with no BOQ item under them at all (notes)
+    are in both groups; a heading or location group left with no item is dropped. The item's Selling Rate is not counted twice: in
+    both groups it is the CC supply rate under Supply and the CC installation rate under
+    Installation when the BOQ divides it, else the whole rate under Supply and 0 under Installation
+    (its own Cost likewise). An item in one group only keeps its whole rate."""
+    children: dict[int | None, list[int]] = {}
+    for i, r in enumerate(rows):
+        children.setdefault(r.parent, []).append(i)
+    sides_of: dict[int, list[str]] = {}
+    for i, r in enumerate(rows):
+        if r.kind == "item":
+            kinds = [component_side(rows[c]) for c in children.get(i, []) if rows[c].kind == "component"]
+            sides_of[i] = item_sides(r, kinds)
+
+    memo: dict[tuple[str, int], bool] = {}
+
+    def holds(i: int, test, key: str) -> bool:
+        if (key, i) in memo:
+            return memo[(key, i)]
+        got = test(i) or any(holds(c, test, key) for c in children.get(i, []))
+        memo[(key, i)] = got
+        return got
+
+    def is_item(j: int) -> bool:
+        return rows[j].kind == "item"
+
+    out: list[KRow] = []
+
+    def copy(i: int, parent: int, side: str, keep) -> None:
+        r = rows[i]
+        change: dict = {"parent": parent, "side": side}
+        if r.kind == "item" and r.work_type in REGISTRY and REGISTRY[r.work_type].activity != side:
+            # A "Highside Supply" item written under Installation is a "Highside Installation" one there.
+            change["work_type"] = type_for(REGISTRY[r.work_type].group, side) or r.work_type
+        if r.kind == "item" and len(sides_of[i]) == 2:
+            if r.rate_supply is not None or r.rate_install is not None:
+                change["selling_rate"] = (r.rate_supply if side == "supply" else r.rate_install) or 0
+            elif side == "installation":
+                change["selling_rate"] = 0
+            if side == "installation":
+                change["cost"] = 0
+        at = len(out)
+        out.append(dataclasses.replace(r, **change))
+        for c in children.get(i, []):
+            if keep(c):
+                copy(c, at, side, keep)
+
+    for side in ("supply", "installation"):
+        if not any(side in s for s in sides_of.values()):
+            continue
+
+        def keep(i: int, side=side) -> bool:
+            r = rows[i]
+            if r.kind == "component":
+                return component_side(r) == side
+            if r.kind == "item":
+                return side in sides_of[i]
+            return (holds(i, lambda j, side=side: is_item(j) and side in sides_of[j], side)
+                    or not holds(i, is_item, "item"))
+        at = len(out)
+        name = ACTIVITY_HEADINGS[side]
+        out.append(KRow("section", "activity", name, work_type="Section", sb_brief=name, sb_description=name,
+                        side=side, category=True))
+        for i in children.get(None, []):
+            if keep(i):
+                copy(i, at, side, keep)
     return out
 
 
@@ -1330,64 +1432,90 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         if r.kind == "component":
             kids_of.setdefault(r.parent, []).append(r)
             comps_of_line.setdefault(r.line_row, []).append(r)
+    def side_of(cost_sheet_type: str, class_name: str = "") -> str:
+        return "installation" if _is_installation(cost_sheet_type, class_name) else "supply"
+
     for line in parsed.lines:
-        copies = by_source.get(line.row.row) or []
-        if not copies:
+        all_copies = by_source.get(line.row.row) or []
+        if not all_copies:
             continue
         d = lines.get(line.row.row)
         base = line.row.description or line.row.item_brief
         expected = (d.description if d and "description" in d.edited
                     else "\n".join([base, *line.row.specs]) if line.row.specs else base)
-        if any(rows[i].text != _clean(expected) for i in copies):
+        if any(rows[i].text != _clean(expected) for i in all_copies):
             err(f"BOQ row {line.row.row}: description changed")
-        # Where the item is written: once as it is, or once per location it has a quantity for, with
-        # that quantity, the figures adding up to its total and never moved to another location.
-        located = [rows[i].location for i in copies]
-        if any(located):
-            figs = (plan.quantities.get(line.row.row) if plan else None) or []
-            want = [(n, f) for n, f in zip(plan.names if plan else [], figs) if f > 0]
-            main = getattr(line.row, "breakdown_of", 0)
-            if not figs and main and plan and plan.quantities.get(main):
-                # A row of an item's cost breakdown: in the item's locations, in the item's proportions.
-                mf = plan.quantities[main]
-                total = sum(mf)
-                own = _num(line.row.billable_qty) or 0
-                want = [(n, round(own * f / total, 6) if total else 0) for n, f in zip(plan.names, mf) if f > 0]
-            got = [(rows[i].location, rows[i].qty) for i in copies]
-            if len(got) != len(want) or any(a != c or not _same(b, e) for (a, b), (c, e) in zip(got, want)):
-                err(f"BOQ row {line.row.row}: location quantities {got} are not the BOQ's {want}")
-            if not _same(sum(rows[i].qty or 0 for i in copies), line.row.billable_qty):
-                err(f"BOQ row {line.row.row}: location quantities do not add up to the item's quantity")
-            if any(group_of(i) != rows[i].location for i in copies):
-                err(f"BOQ row {line.row.row}: an item is not in its location's group")
-        elif len(copies) != 1:
-            err(f"BOQ row {line.row.row} is written {len(copies)} times")
-        ordered_children = sorted(line.children, key=lambda c: _type_rank(c.cost_sheet_type))
-        want_existing = [c.item_no for c in ordered_children]
-        want_approved = sorted(set(m["item_no"] for m in (d.approved if d else [])))
-        for at in copies:
-            k = rows[at]
-            kids = kids_of.get(at, [])
-            got_existing = [r for r in kids if r.origin == "existing"]
-            if [r.item_no for r in got_existing] != want_existing:
-                err(f"BOQ row {line.row.row}: components already in the BOQ are not all kept")
-            for c, r in zip(ordered_children, got_existing):
-                if not generic and c.qty_state in ("valid", "zero") and not _same(r.qty, _num(c.billable_qty)):
-                    err(f"BOQ row {c.row}: quantity of component {c.item_no} changed")
-            if sorted(r.item_no for r in kids if r.origin == "approved") != want_approved:
-                err(f"BOQ row {line.row.row}: approved components are not all written")
-            for r in kids:
-                if r.sb_description != k.sb_description:
-                    err(f"BOQ row {line.row.row}: component {r.item_no} does not carry its BOQ item's description")
-                if (r.origin == "approved" or (generic and k.location)) and not _same(r.qty, k.qty):
-                    err(f"Component {r.item_no}: quantity differs from its BOQ item"
-                        + (f" under {k.location}" if k.location else ""))
-                if r.origin == "approved":
-                    m = next(m for m in d.approved if m["item_no"] == r.item_no)
-                    if r.work_type != m["cost_sheet_type"]:
-                        err(f"Component {r.item_no}: Cost Sheet Type changed")
+        ordered_all = sorted(line.children, key=lambda c: _type_rank(c.cost_sheet_type))
+        approved_all = d.approved if d else []
+        # Supply / Installation groups: the item is in the group of each kind of component it has
+        # (by its own type when it has none), and each group holds only that kind.
+        if any(rows[i].side for i in all_copies):
+            kinds = ([side_of(c.cost_sheet_type, c.class_name) for c in line.children]
+                     + [side_of(m["cost_sheet_type"], m["class_name"]) for m in approved_all])
+            want_sides = item_sides(rows[all_copies[0]], kinds)
+            got_sides = [s for s in ("supply", "installation") if any(rows[i].side == s for i in all_copies)]
+            if got_sides != want_sides:
+                err(f"BOQ row {line.row.row}: written under {', '.join(got_sides) or 'no group'}, "
+                    f"expected {', '.join(want_sides)}")
+            groups = [(s, [i for i in all_copies if rows[i].side == s]) for s in want_sides]
+        else:
+            groups = [("", all_copies)]
+        for side, copies in groups:
+            if not copies:
+                continue
+            under = f" under {ACTIVITY_HEADINGS[side]}" if side else ""
+            # Where the item is written: once as it is, or once per location it has a quantity for, with
+            # that quantity, the figures adding up to its total and never moved to another location.
+            located = [rows[i].location for i in copies]
+            if any(located):
+                figs = (plan.quantities.get(line.row.row) if plan else None) or []
+                want = [(n, f) for n, f in zip(plan.names if plan else [], figs) if f > 0]
+                main = getattr(line.row, "breakdown_of", 0)
+                if not figs and main and plan and plan.quantities.get(main):
+                    # A row of an item's cost breakdown: in the item's locations, in the item's proportions.
+                    mf = plan.quantities[main]
+                    total = sum(mf)
+                    own = _num(line.row.billable_qty) or 0
+                    want = [(n, round(own * f / total, 6) if total else 0) for n, f in zip(plan.names, mf) if f > 0]
+                got = [(rows[i].location, rows[i].qty) for i in copies]
+                if len(got) != len(want) or any(a != c or not _same(b, e) for (a, b), (c, e) in zip(got, want)):
+                    err(f"BOQ row {line.row.row}{under}: location quantities {got} are not the BOQ's {want}")
+                if not _same(sum(rows[i].qty or 0 for i in copies), line.row.billable_qty):
+                    err(f"BOQ row {line.row.row}{under}: location quantities do not add up to the item's quantity")
+                if any(group_of(i) != rows[i].location for i in copies):
+                    err(f"BOQ row {line.row.row}{under}: an item is not in its location's group")
+            elif len(copies) != 1:
+                err(f"BOQ row {line.row.row} is written {len(copies)} times{under}")
+            ordered_children = [c for c in ordered_all
+                                if not side or side_of(c.cost_sheet_type, c.class_name) == side]
+            want_existing = [c.item_no for c in ordered_children]
+            want_approved = sorted(set(m["item_no"] for m in approved_all
+                                       if not side or side_of(m["cost_sheet_type"], m["class_name"]) == side))
+            for at in copies:
+                k = rows[at]
+                kids = kids_of.get(at, [])
+                got_existing = [r for r in kids if r.origin == "existing"]
+                if [r.item_no for r in got_existing] != want_existing:
+                    err(f"BOQ row {line.row.row}{under}: components already in the BOQ are not all kept")
+                for c, r in zip(ordered_children, got_existing):
+                    if not generic and c.qty_state in ("valid", "zero") and not _same(r.qty, _num(c.billable_qty)):
+                        err(f"BOQ row {c.row}: quantity of component {c.item_no} changed")
+                if sorted(r.item_no for r in kids if r.origin == "approved") != want_approved:
+                    err(f"BOQ row {line.row.row}{under}: approved components are not all written")
+                for r in kids:
+                    if r.sb_description != k.sb_description:
+                        err(f"BOQ row {line.row.row}: component {r.item_no} does not carry its BOQ item's description")
+                    if (r.origin == "approved" or (generic and k.location)) and not _same(r.qty, k.qty):
+                        err(f"Component {r.item_no}: quantity differs from its BOQ item"
+                            + (f" under {k.location}" if k.location else ""))
+                    if side and component_side(r) != side:
+                        err(f"Component {r.item_no} is written{under}, which is not its kind")
+                    if r.origin == "approved":
+                        m = next(m for m in d.approved if m["item_no"] == r.item_no)
+                        if r.work_type != m["cost_sheet_type"]:
+                            err(f"Component {r.item_no}: Cost Sheet Type changed")
         for r in comps_of_line.get(line.row.row, []):
-            if r.parent not in copies:
+            if r.parent not in all_copies:
                 err(f"Component {r.item_no} is not under BOQ row {line.row.row}")
 
     # Kytes' own validation rules (validateData), so the import does not fail on them.
@@ -1435,10 +1563,11 @@ def summarise(tpl: Template, rows: list[KRow], output: str | Path, info: dict, r
     warn = info["warnings"] + result["warnings"]
     status = "failed" if not result["ok"] else ("passed_with_warnings" if warn else "passed")
     return {
-        "sections": sum(1 for r in rows if r.kind == "section" and r.origin != "location"),
+        "sections": sum(1 for r in rows if r.kind == "section" and r.origin not in ("location", "activity")),
         "location_groups": sum(1 for r in rows if r.origin == "location"),
+        "activity_groups": [r.text for r in rows if r.origin == "activity"],
         "locations": info.get("locations", {}).get("names", []),
-        "categories": list(dict.fromkeys(r.text for r in rows if r.category)),
+        "categories": list(dict.fromkeys(r.text for r in rows if r.category and r.origin != "activity")),
         "parent_items": sum(1 for r in rows if r.kind == "item"),
         "components": len(components),
         "components_existing": sum(1 for r in components if r.origin == "existing"),

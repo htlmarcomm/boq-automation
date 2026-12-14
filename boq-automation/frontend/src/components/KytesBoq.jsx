@@ -56,6 +56,28 @@ function Template({ info, onChanged }) {
   );
 }
 
+/* Shown only when the BOQ gives quantities for more than one floor / level: ask the client which they want. */
+function FloorChoice({ floors, value, onChange, disabled }) {
+  if (!floors || floors.length < 2) return null;
+  const options = [
+    ["separate", "Floor-wise (separately)", `One group per floor with that floor's quantities: ${floors.join(", ")}.`],
+    ["combined", "All floors combined", "Each item once, with its total quantity of all floors together."],
+  ];
+  return (
+    <div className="border-t border-slate-100 px-6 py-4">
+      <div className="text-sm font-medium text-slate-800">This BOQ has quantities for {floors.length} floors / levels. How does the client want the Kytes BOQ?</div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        {options.map(([key, label, hint]) => (
+          <label key={key} className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-sm ${value === key ? "border-brand-500 bg-brand-50/50" : "border-slate-200 hover:bg-slate-50"} ${disabled ? "pointer-events-none opacity-60" : ""}`}>
+            <input type="radio" name="kytes-floors" className="mt-0.5" checked={value === key} onChange={() => onChange(key)} disabled={disabled} />
+            <span><span className="font-medium text-slate-900">{label}</span><span className="mt-0.5 block text-slate-500">{hint}</span></span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Summary({ rec }) {
   const s = rec.summary ?? {};
   const v = rec.validation ?? {};
@@ -66,6 +88,9 @@ function Summary({ rec }) {
     ["Components", s.components, s.components_existing ? `${s.components_approved ?? 0} approved here, ${s.components_existing} already in the BOQ` : null],
     ["Rows written", s.rows], ["Fields populated", s.fields_populated], ["Left blank", s.fields_blank, "No value in the source BOQ"],
   ].filter(([, value]) => value !== undefined);
+  const floorText = s.floor_names?.length > 1
+    ? (s.floors === "combined" ? `All ${s.floor_names.length} floors combined (total quantities)` : `Floor-wise: ${s.floor_names.join(", ")}`)
+    : null;
   return (
     <>
       <div className={`flex items-start gap-4 px-6 py-5 ${ok ? "bg-gradient-to-br from-emerald-50/70 to-white" : "bg-rose-50/60"}`}>
@@ -74,6 +99,7 @@ function Summary({ rec }) {
           <div className="text-[15px] font-semibold text-slate-900">{ok ? "Kytes BOQ generated and checked" : "Kytes BOQ not generated"}</div>
           <div className="mt-0.5 text-sm text-slate-500">#{rec.id} · {dateText(rec.created_at)}{rec.template_name ? ` · ${rec.template_name}` : ""}</div>
           <div className={`mt-2 text-sm font-medium ${tone}`}>{label}</div>
+          {floorText && <div className="mt-1 text-sm text-slate-600">{floorText}</div>}
           {ok && (
             <p className="mt-1 text-sm text-slate-600">
               Every row was read back from the file: {String(v.checks?.cells_mismatched ?? 0)} cells differ from the BOQ
@@ -156,11 +182,19 @@ export default function KytesBoq({ jobId, pending, disabled }) {
   const [records, setRecords] = useState(null);
   const [busy, setBusy] = useState(false);
   const [busyDownload, setBusyDownload] = useState(null);
+  const [floorNames, setFloorNames] = useState([]);
+  const [floors, setFloors] = useState("separate");
 
   const loadTemplate = () => api.kytesTemplate().then(setTemplate).catch(() => setTemplate({ available: false, error: "Template status unavailable" }));
   const load = () => (jobId ? api.kytesExports(jobId).then(setRecords).catch(() => setRecords([])) : setRecords([]));
   useEffect(() => { loadTemplate(); }, []);
   useEffect(() => { setRecords(null); load(); }, [jobId]); // eslint-disable-line
+  useEffect(() => {
+    setFloorNames([]);
+    if (jobId) api.kytesOptions(jobId).then((o) => setFloorNames(o.floors ?? [])).catch(() => setFloorNames([]));
+  }, [jobId]);
+  // Start from the choice made for this run's last Kytes BOQ.
+  useEffect(() => { setFloors(records?.[0]?.summary?.floors === "combined" ? "combined" : "separate"); }, [records]);
 
   async function generate() {
     if (pending > 0 && !(await confirm({
@@ -169,7 +203,7 @@ export default function KytesBoq({ jobId, pending, disabled }) {
     }))) return;
     setBusy(true);
     try {
-      const rec = await api.generateKytes(jobId);
+      const rec = await api.generateKytes(jobId, floorNames.length > 1 ? floors : "separate");
       await load();
       if (rec.status === "verified") notify(`Kytes BOQ #${rec.id} is ready to download.`);
       else notify("The Kytes BOQ was not generated. See the reasons below.", "error");
@@ -203,6 +237,7 @@ export default function KytesBoq({ jobId, pending, disabled }) {
         </div>
       </div>
       <Template info={template} onChanged={loadTemplate} />
+      <FloorChoice floors={floorNames} value={floors} onChange={setFloors} disabled={busy} />
       {records === null ? <Spinner /> : !latest ? (
         <div className="px-6 py-5 text-sm text-slate-500">{jobId ? "No Kytes BOQ generated for this run yet." : "Select a run."}</div>
       ) : (

@@ -256,6 +256,26 @@ def detect_layout(ws) -> dict:
             "needs_mapping": confidence != "high", "notes": notes}
 
 
+def repair_serial(layout: dict | None) -> dict | None:
+    """A layout stored before "SR" was known to be a costing BOQ's supply rate may have taken that column
+    for the serial number, although the sheet has a real "Sr. No." column. Every row then looked numbered
+    (its SR rate read as its serial), so the cost build-up rows under an item were mapped as items of their
+    own. Such a layout is read with the real serial column instead; anything else is returned unchanged."""
+    if not layout or layout.get("format") != "generic":
+        return layout
+    cols, headers = layout.get("columns") or {}, layout.get("headers") or []
+    at = cols.get("serial")
+    if at is None or at >= len(headers) or role_score(headers[at], "serial") >= 1:
+        return layout
+    used = {c for r, c in cols.items() if r != "serial" and c is not None}
+    better = [i for i, h in enumerate(headers) if i not in used and role_score(h, "serial") >= 1]
+    if not better:
+        return layout
+    fixed = dict(layout)
+    fixed["columns"] = {**cols, "serial": better[0]}
+    return fixed
+
+
 def validate_layout(layout: dict, require_unit_qty: bool = True) -> list[str]:
     """Problems that stop a generic layout being used for matching."""
     if layout.get("format") == "sales_bom":

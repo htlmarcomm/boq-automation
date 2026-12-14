@@ -191,7 +191,8 @@ export const api = {
 
   kytesTemplate: () => get("/kytes/template"),
   uploadKytesTemplate: (f, p) => upload("/kytes/template", f, p),
-  generateKytes: (jobId) => post(`/jobs/${jobId}/kytes`),
+  generateKytes: (jobId, floors = "separate") => post(`/jobs/${jobId}/kytes`, { floors }),
+  kytesOptions: (jobId) => get(`/jobs/${jobId}/kytes/options`),
   kytesExports: (jobId) => get(`/jobs/${jobId}/kytes`),
   kytesPreview: (id) => get(`/kytes-exports/${id}/preview`),
   downloadKytes: (id) => download(`/kytes-exports/${id}/download`, `kytes-boq-${id}.xlsm`),

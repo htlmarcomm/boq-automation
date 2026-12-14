@@ -450,9 +450,19 @@ def _non_billable_types(parsed: ParsedBoq, lines: dict[int, "LineData"]) -> dict
     return out
 
 
+FLOOR_MODES = ("separate", "combined")
+
+
 def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData], project_name: str,
-               master: dict, tpl: Template) -> tuple[list[KRow], dict]:
-    """The final BOQ as ordered rows. Returns (rows, info) where info holds problems and facts."""
+               master: dict, tpl: Template, floors: str = "separate") -> tuple[list[KRow], dict]:
+    """The final BOQ as ordered rows. Returns (rows, info) where info holds problems and facts.
+
+    floors: what the client wants when the BOQ gives quantities per floor / level / block
+    (boq_parser/locations.py). "separate" (the default) writes one group per floor with that floor's
+    quantities; "combined" writes each item once, in its own section, with its total quantity (all floors
+    together), exactly as an item of a BOQ without floors."""
+    if floors not in FLOOR_MODES:
+        raise KytesError(f"Unknown floor option '{floors}': choose {' or '.join(FLOOR_MODES)}")
     errors: list[str] = []
     warnings_: list[str] = []
     generic = (parsed.layout or {}).get("format") == "generic"
@@ -460,7 +470,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
     line_rows = {l.row.row: l for l in parsed.lines}
     # Floor / level / block / zone quantities of a client BOQ, read by the parser over the whole sheet
     # (boq_parser/locations.py). Items that have them are grouped by location after everything else.
-    plan = parsed.locations if generic else None
+    found_plan = parsed.locations if generic else None
+    plan = found_plan if floors == "separate" else None
     split_lines: list[int] = []
     for r in lines:
         if r not in line_rows:
@@ -732,8 +743,13 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
             no_unit[r.uom] = no_unit.get(r.uom, 0) + 1
         elif r.uom and not ok:
             unknown_uoms[r.uom] = unknown_uoms.get(r.uom, 0) + 1
+    floor_names = ([n for k, n in enumerate(found_plan.names) if any(f[k] > 0 for f in found_plan.quantities.values())]
+                   if found_plan else [])
+    if floors == "combined" and len(floor_names) > 1:
+        warnings_.append(f"All floors combined, as chosen: each item is written once with its total quantity "
+                         f"({', '.join(floor_names)} together), not grouped by floor.")
     info = {"errors": errors, "warnings": warnings_, "numbering": numbering,
-            "activity_split": split_activity,
+            "activity_split": split_activity, "floors": floors, "floor_names": floor_names,
             "locations": {"names": [n for k, n in enumerate(plan.names)
                                     if any(plan.quantities[r][k] > 0 for r in split_lines)] if plan else [],
                           "source": plan.describe() if plan else "",
@@ -1590,6 +1606,7 @@ def summarise(tpl: Template, rows: list[KRow], output: str | Path, info: dict, r
         "location_groups": sum(1 for r in rows if r.origin == "location"),
         "activity_groups": [r.text for r in rows if r.origin == "activity"],
         "locations": info.get("locations", {}).get("names", []),
+        "floors": info.get("floors", "separate"), "floor_names": info.get("floor_names", []),
         "categories": list(dict.fromkeys(r.text for r in rows if r.category and r.origin != "activity")),
         "parent_items": sum(1 for r in rows if r.kind == "item"),
         "components": len(components),

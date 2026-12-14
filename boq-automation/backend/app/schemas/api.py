@@ -246,6 +246,12 @@ class ExportOut(ORM):
     created_at: datetime
 
 
+class KytesRequest(BaseModel):
+    # BOQ quantities given per floor / level: "separate" writes one group per floor, "combined" each item
+    # once with its total quantity (all floors together). Ignored for a BOQ without floors.
+    floors: Literal["separate", "combined"] = "separate"
+
+
 class KytesExportOut(ORM):
     id: int
     job_id: int

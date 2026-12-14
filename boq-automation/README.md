@@ -6,6 +6,10 @@ Any BOQ layout is accepted: the company's Sales BOM template and client BOQs wit
 
 **Project type and worksheets.** HVAC or MEP is chosen before a BOQ is uploaded; mapping is the same for both. Every relevant worksheet of a client BOQ is processed together, and the final Kytes BOQ has a heading for each category, read from the sheet name and, for unnamed sheets such as `Sheet1`, from its contents. Hidden sheets, summaries, make lists and sheets without a BOQ table are left out, and sheets whose columns need confirming are listed on the Setup tab. A workbook with a Sales BOM sheet (the company template) is processed from that sheet as before.
 
+**Floors / levels in the Kytes BOQ.** When a client BOQ gives quantities per floor, level or block, the Kytes BOQ card asks how the client wants it: **Floor-wise (separately)**, one group per floor with that floor's quantities (the default), or **All floors combined**, each item once with its total quantity. The choice is shown only for BOQs with two or more floors and is remembered from the run's last Kytes BOQ.
+
+**Cost build-up rows.** In a costing BOQ, the unnumbered rows under a numbered, priced item ("1.2 Thickness 0.80 mm sheet" / "Ducting with Freight", "Acce & supporting", "Paint") are the item's build-up: they are written to the Kytes BOQ under their item but never mapped. Only rows with a Sr. No. are mapped. Layouts saved before "SR" was recognised as HTL's supply rate (and taken for the serial number) are corrected when read, so a revised upload of such a BOQ is read correctly.
+
 Technical documentation: [architecture](docs/PROJECT_ARCHITECTURE.md), [codebase guide](docs/CODEBASE_GUIDE.md), [AI mapping logic](docs/AI_MAPPING_LOGIC.md), [historical knowledge base](docs/HISTORICAL_KNOWLEDGE_BASE.md), [database schema](docs/DATABASE_SCHEMA.md), [API reference](docs/API_REFERENCE.md), [ingestion guide](docs/INGESTION_GUIDE.md), [changelog](docs/CHANGELOG.md).
 
 Read [docs/PHASE1_FINDINGS.md](docs/PHASE1_FINDINGS.md) first: it covers scope decisions the business needs to make. Accuracy results are in [docs/EVALUATION.md](docs/EVALUATION.md).

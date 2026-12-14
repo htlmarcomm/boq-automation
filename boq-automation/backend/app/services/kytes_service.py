@@ -102,9 +102,27 @@ def _line_data(db, job: ProcessingHistory, by_no: dict, enabled: list[str]) -> t
     return lines, errors, pending
 
 
-def generate(db, job: ProcessingHistory, user_id: int | None) -> KytesExport:
+def floor_options(job: ProcessingHistory) -> dict:
+    """The floors / levels / blocks the run's BOQ gives quantities for (each with at least one item), so
+    the Export page can ask whether the client wants them separately or all together. Fewer than two:
+    there is nothing to choose."""
+    from app.services.jobs import boq_layout, sheet_path
+    try:
+        parsed = parse_boq(sheet_path(job.boq, job.sheet), job.sheet, boq_layout(job.boq, job.sheet))
+    except Exception:  # the choice is optional; generating reports any real problem with the workbook
+        log.exception("Floors of run %s could not be read", job.id)
+        return {"floors": [], "items_with_floors": 0}
+    plan = parsed.locations if (parsed.layout or {}).get("format") == "generic" else None
+    if plan is None:
+        return {"floors": [], "items_with_floors": 0}
+    names = [n for k, n in enumerate(plan.names) if any(f[k] > 0 for f in plan.quantities.values())]
+    return {"floors": names, "items_with_floors": len(plan.quantities)}
+
+
+def generate(db, job: ProcessingHistory, user_id: int | None, floors: str = "separate") -> KytesExport:
     """Write, read back and validate the Kytes workbook. Always returns a record; only a
-    verified one has a file."""
+    verified one has a file. floors: "separate" (one group per floor / level) or "combined" (each item
+    once with its total quantity), see kytes.build_rows."""
     from app.services.jobs import boq_layout, components_for, sheet_path  # jobs imports heavy matching code
 
     settings = get_settings()
@@ -126,7 +144,7 @@ def generate(db, job: ProcessingHistory, user_id: int | None) -> KytesExport:
         parsed = parse_boq(source, job.sheet, boq_layout(job.boq, job.sheet))
         project = projects.project_of_job(db, job)
         title = (project.name if project else "") or (project.client_name if project else "") or Path(job.boq.stored_path).stem
-        rows, built = kytes.build_rows(parsed, source, lines, title, by_no, tpl)
+        rows, built = kytes.build_rows(parsed, source, lines, title, by_no, tpl, floors)
         errors += built["errors"]
         warn = list(tpl.warnings) + built["warnings"]
         if pending:
@@ -135,7 +153,8 @@ def generate(db, job: ProcessingHistory, user_id: int | None) -> KytesExport:
         for u in built["unknown_uoms"]:
             warn.append(f"UOM '{u['uom']}' ({u['rows']} row(s)) is not in the Kytes UOM list; written as it is")
         built["warnings"] = warn
-        counts = {"pending_components": pending, "edited_lines": sum(1 for l in lines.values() if l.edited)}
+        counts = {"pending_components": pending, "edited_lines": sum(1 for l in lines.values() if l.edited),
+                  "floors": floors, "floor_names": built.get("floor_names", [])}
         if errors:
             record.validation = {"ok": False, "errors": errors[:200], "warnings": warn, "checks": {},
                                  "stage": "source"}

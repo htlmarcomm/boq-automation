@@ -339,3 +339,47 @@ def test_an_items_breakdown_moves_with_it_into_its_locations(tmp_path):
     assert all(r.kind != "component" or rows[r.parent].text == "Cable Tray" for r in rows)
     # Nothing is left behind outside the floors.
     assert all(r.location for r in rows if r.kind == "item")
+
+
+# ---------------- all floors combined, when the client wants one BOQ ----------------
+
+def convert_combined(source, template, out, approved):
+    parsed = parse_boq(source, "BOQ")
+    lines = {l.row.row: kytes.LineData(l.row.row, "matched", l.row.text, l.row.uom, l.row.billable_qty, set(),
+                                       approved.get(l.row.text, []), 0) for l in parsed.lines}
+    rows, info = kytes.build_rows(parsed, source, lines, "Test Project", {}, template, floors="combined")
+    written = kytes.write_workbook(template, rows, out)
+    return rows, info, kytes.verify(template, out, rows, parsed, lines, written)
+
+
+def test_floors_combined_writes_each_item_once_with_its_total(tmp_path, template):
+    src = sheet(tmp_path / "t.xlsx", TOTAL_HEADER, TOTAL_ROWS)
+    rows, info, result = convert_combined(src, template, tmp_path / "k.xlsm", APPROVED)
+    assert result["ok"], result["errors"]
+    assert not any(r.origin == "location" or r.location for r in rows)  # no floor groups at all
+    assert outline(rows) == [
+        ("section", "Test Project", "", None),
+        ("section", "REFRIGERANT PIPING", "", None),
+        ("item", "Copper piping 15.88 mm", "", 65), ("component", "CO-1", 65), ("component", "CO-2", 65),
+        ("item", "Chiller 200 TR", "", 2), ("component", "CO-3", 2),
+        ("section", "ELECTRICAL AND DUCTING", "", None),
+        ("item", "Cable laying 4C x 6 sqmm", "", 10), ("component", "CO-4", 10),
+        ("item", "Copper piping 15.88 mm", "", 3), ("component", "CO-1", 3), ("component", "CO-2", 3),
+        ("item", "Drain piping", "", 5), ("component", "CO-6", 5),
+        ("item", "Duct installation", "", 20), ("component", "CO-5", 20),  # installation after supply, as always
+        ("item", "Grille", "", 0),
+    ]
+    assert info["floors"] == "combined" and info["floor_names"] == ["L1", "L2", "L3"]
+    assert any("All floors combined" in w for w in info["warnings"])
+
+
+def test_floors_separate_stays_the_default(tmp_path, template):
+    src = sheet(tmp_path / "t.xlsx", TOTAL_HEADER, TOTAL_ROWS)
+    *_, info, result, _, _ = convert(src, template, tmp_path / "k.xlsm", APPROVED)
+    assert result["ok"] and info["floors"] == "separate" and info["locations"]["items_split"] == 4
+
+
+def test_an_unknown_floor_option_is_refused(tmp_path, template):
+    src = sheet(tmp_path / "t.xlsx", TOTAL_HEADER, TOTAL_ROWS)
+    with pytest.raises(kytes.KytesError):
+        kytes.build_rows(parse_boq(src, "BOQ"), src, {}, "P", {}, template, floors="per tower")

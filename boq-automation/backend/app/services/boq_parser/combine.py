@@ -29,7 +29,7 @@ import openpyxl
 from app.services.boq_parser import billing
 from app.services.boq_parser.categories import categorise
 from app.services.boq_parser.layout import (
-    ABOVE_HEADER as ABOVE, RATE_HEADERS, ROLES, norm_header, rate_columns, validate_layout,
+    ABOVE_HEADER as ABOVE, RATE_HEADERS, ROLES, norm_header, rate_columns, repair_serial, validate_layout,
 )
 from app.services.boq_parser.locations import find_plan
 from app.services.boq_parser.parser import parse_boq
@@ -146,7 +146,7 @@ def combine_sheets(path: str | Path, entries: list[dict], out_path: str | Path, 
         for e in entries:
             if e["name"] not in src.sheetnames:
                 raise WorkbookError(f"Worksheet not found: {e['name']}")
-            lay = e["layout"]
+            lay = repair_serial(e["layout"])
             hr = int(lay["header_row"])
             ws = src[e["name"]]
             near = [list(x) for x in ws.iter_rows(min_row=max(1, hr - ABOVE), max_row=hr + 1, values_only=True)]

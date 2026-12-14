@@ -27,6 +27,7 @@ from app.services import gaps as gap_causes
 from app.services.ai_matching.requirements import build_requirement, precedent_key
 from app.services.ai_matching.retrieval import MasterIndexes
 from app.services.boq_parser import eligibility
+from app.services.boq_parser.layout import repair_serial
 from app.services.boq_parser.parser import SalesLine, parse_boq
 from app.services.excel_export import reports
 from app.services.excel_export.exporter import ChildPlan, export_boq
@@ -228,7 +229,7 @@ def load_precedents(db) -> dict[str, dict[str, int]]:
 def boq_layout(boq, sheet: str) -> dict | None:
     """The confirmed or detected layout of one worksheet of an upload (None: detect from the file)."""
     entry = next((x for x in boq.sheets or [] if x.get("name") == sheet), None)
-    return entry.get("layout") if entry else None
+    return repair_serial(entry.get("layout")) if entry else None
 
 
 def sheet_path(boq, sheet: str) -> Path:

@@ -829,13 +829,20 @@ async def upload_kytes_template(file: UploadFile = File(...), user: User = Depen
         raise HTTPException(422, str(e))
 
 
+@router.get("/jobs/{jid}/kytes/options")
+def kytes_options(jid: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """The floors / levels the run's BOQ is split by, for the separate-or-combined choice."""
+    return kytes_service.floor_options(job_for(db, user, jid))
+
+
 @router.post("/jobs/{jid}/kytes", response_model=s.KytesExportOut)
-def generate_kytes(jid: int, db: Session = Depends(get_db), user: User = Depends(require("export:run"))):
+def generate_kytes(jid: int, body: s.KytesRequest | None = None, db: Session = Depends(get_db),
+                   user: User = Depends(require("export:run"))):
     job = job_for(db, user, jid)
     _lock(db, job.id)
     if job.status != "completed":
         raise HTTPException(409, f"Mapping is {job.status}; the Kytes BOQ is generated from a completed run")
-    return kytes_service.generate(db, job, user.id)
+    return kytes_service.generate(db, job, user.id, (body or s.KytesRequest()).floors)
 
 
 @router.get("/jobs/{jid}/kytes", response_model=list[s.KytesExportOut])

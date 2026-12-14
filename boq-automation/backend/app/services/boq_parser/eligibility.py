@@ -19,6 +19,10 @@ mapping failure. Blank and missing values are not zero; they follow the missing-
 A line marked non-billable (billing.py) is never mapped, whatever its unit and quantity: status
 "non_billable". It stays in the BOQ and the final export, without components.
 
+A line that is the cost build-up of the numbered item above it ("Hiwall Unit Rate", "Drain Pump" under
+"2.3 TR Hiwall"; see parser.mark_build_up) is already a component of that item and is never mapped:
+status "skipped", with the item it belongs to as the reason. It stays in the BOQ and the final export.
+
 Exception: a line whose quantity is 0 or "RO" (rate only) but which carries a price (a rate,
 amount or cost above 0) is mapped. Only a 0 / RO quantity with no price is skipped.
 """
@@ -102,6 +106,7 @@ class Eligibility:
     flag: str = ""  # added to every suggestion when the line is mapped with a caveat (none at present)
     zero: str = ""  # "quantity" | "unit" | "both" when skipped because of a zero
     non_billable: bool = False
+    part_of: bool = False  # the cost build-up of the numbered item above it (parser.mark_build_up)
 
 
 def is_rate_only(qty_raw) -> bool:
@@ -140,6 +145,10 @@ def check_row(row) -> Eligibility:
     that was not corrected keeps the existing rule, and the skip reason says what to check."""
     if getattr(row, "non_billable", ""):
         return Eligibility(False, row.non_billable, non_billable=True)
+    if getattr(row, "part_of", 0):
+        ref = getattr(row, "part_of_ref", "") or f"row {row.part_of}"
+        return Eligibility(False, f"Part of BOQ item {ref}: one of the components it is built from, "
+                                  "so it is not mapped on its own", part_of=True)
     priced = bool(getattr(row, "priced", False) or (getattr(row, "cost", 0) or 0) > 0)
     ok = check(row.uom, row.qty_state, row.qty_raw, priced=priced)
     note = getattr(row, "unit_qty_note", "")

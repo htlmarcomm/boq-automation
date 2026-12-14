@@ -437,7 +437,7 @@ def _run(job_id: int, ai_client=None) -> None:
                 db.commit()
 
             to_match, flags = [], {}
-            skipped_unit_qty = skipped_non_billable = carried = eligible = 0
+            skipped_unit_qty = skipped_non_billable = skipped_part_of = carried = eligible = 0
             skipped_zero = {"quantity": 0, "unit": 0, "both": 0}
             for line in parsed.lines:
                 # Counted over the whole BOQ, also for lines a resumed run already has.
@@ -454,13 +454,16 @@ def _run(job_id: int, ai_client=None) -> None:
                 if not ok.eligible:
                     if ok.non_billable:
                         skipped_non_billable += 1
+                    elif ok.part_of:
+                        skipped_part_of += 1
                     elif ok.zero:
                         skipped_zero[ok.zero] += 1
                     else:
                         skipped_unit_qty += 1
                     if not finished_line:
                         store(line, LineResult(build_requirement(line), in_scope=False, skip_reason=ok.reason),
-                              "non_billable" if ok.non_billable else "zero" if ok.zero else "incomplete", True)
+                              "non_billable" if ok.non_billable else "skipped" if ok.part_of
+                              else "zero" if ok.zero else "incomplete", True)
                     continue
                 eligible += 1
                 if finished_line:
@@ -478,7 +481,7 @@ def _run(job_id: int, ai_client=None) -> None:
             summary = dict(job.summary)
             summary["eligibility"] = {
                 "identified": len(parsed.lines), "eligible": eligible, "skipped_unit_qty": skipped_unit_qty,
-                "skipped_non_billable": skipped_non_billable,
+                "skipped_non_billable": skipped_non_billable, "skipped_part_of": skipped_part_of,
                 "skipped_zero": sum(skipped_zero.values()), "skipped_zero_by": skipped_zero}
             if job.carried_from_job_id:
                 prev = summary.get("revision", {})

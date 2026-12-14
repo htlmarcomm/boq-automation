@@ -15,7 +15,7 @@ import re
 
 from app.services.boq_parser import billing
 from app.services.boq_parser.eligibility import quantity_state
-from app.services.boq_parser.layout import detect_layout, validate_layout
+from app.services.boq_parser.layout import detect_layout, rate_key, role_score, srm_irm_key, validate_layout
 from app.services.boq_parser.locations import Location, LocationPlan, find_plan
 from app.services.boq_parser.units import UnitQty, interpret, learnable_unit
 from app.services.excel_processor.workbook import BOQ_REQUIRED, WorkbookError, find_header, open_values
@@ -103,6 +103,14 @@ class BoqRow:
     # breakdown of (its BASIC / NON BILLABLE blocks and the notes before them), else 0. The final BOQ
     # keeps these rows with their item when it is regrouped by location (see CostBreakdown).
     breakdown_of: int = 0
+    # Generic costing BOQs: the sheet row of the numbered BOQ item whose cost build-up this unnumbered row
+    # is ("2.3 TR Hiwall" / "Hiwall Unit Rate", "Drain Pump", "Copper Pipe" ...), else 0. Such a row is a
+    # component of the item already, so it is never mapped (see mark_build_up). part_of_ref: that item's
+    # serial number, for messages.
+    part_of: int = 0
+    part_of_ref: str = ""
+    # A client price (a rate or amount above 0) in the BOQ's rate / amount / CC rate columns.
+    client_priced: bool = False
 
     @property
     def text(self) -> str:
@@ -288,6 +296,38 @@ def _close_cost_blocks(stack: list) -> None:
             cut = i
     if cut is not None:
         del stack[cut:]
+
+
+def mark_build_up(lines: list["SalesLine"]) -> None:
+    """Rows that are the cost build-up of the numbered BOQ item above them, not BOQ items of their own:
+
+        1.2  2.3 TR - Hiwall      Nos  2   rate 1,57,190   amount 3,14,380
+             Hiwall Unit Rate     Nos  2   (HTL's own cost only)
+             Drain Pump           Nos  2
+             Copper Pipe          Rmt  25
+        1.3  2.0 TR - Hiwall      ...
+
+    Such a row is already one of the item's components, so it is never mapped. It is recognised by what
+    it says, not by how it looks (a coloured fill is not a rule): it has no serial number, it follows a
+    numbered item directly (or another such row of it) under the same heading, and the item carries a
+    client price (a rate or amount in the BOQ's rate / amount / CC rate columns) while the row carries
+    none. An unpriced BOQ, or an unnumbered row with a client price of its own, is left as it is: there
+    such a row may well be an item of its own. The rows also travel with their item when the final BOQ
+    is regrouped by location (breakdown_of)."""
+    owner: SalesLine | None = None
+    for line in lines:
+        x = line.row
+        if x.cust_ref:  # a numbered item: it may open a build-up
+            owner = line if (x.client_priced and x.qty_state == "valid" and not x.non_billable) else None
+            continue
+        if owner is None:
+            continue
+        same_heading = [a.row for a in line.ancestors] == [a.row for a in owner.ancestors]
+        if not same_heading or x.client_priced or x.non_billable or x.breakdown_of:
+            owner = None
+            continue
+        x.part_of, x.part_of_ref = owner.row.row, owner.row.cust_ref
+        x.breakdown_of = owner.row.row
 
 
 def link_siblings(lines: list["SalesLine"]) -> None:
@@ -565,6 +605,14 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             warnings.append(note)
     row_figures: dict[int, list[float]] = {}
     figure_problems: dict[int, str] = {}
+    # Columns holding the client's price: rate / amount headings and the CC (or SRM / IRM) rates (see
+    # mark_build_up). HTL's own cost columns (OC, SR / IR) are not among them.
+    price_cols = {i for i, h in enumerate(layout.get("headers") or [])
+                  if role_score(h, "rate") > 0 or role_score(h, "amount") > 0
+                  or (rate_key(h) or "").startswith("cc_") or srm_irm_key(h)}
+    for i in (cols.get("rate"), cols.get("amount")):
+        if i is not None:
+            price_cols.add(i)
     for r, v in enumerate(data, start=header_row + 1):
         desc = _s(at(v, "description"))
         mapped = _s(at(v, "mapped_item_no"))
@@ -636,6 +684,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
             row.non_billable = f"{billing.LABEL}: its row is marked non-billable"
         row.qty_from_locations, row.column_qty = from_locations, column_qty
         row.priced = bool((rate and rate > 0) or (amount and amount > 0))
+        row.client_priced = any((_num(v[i]) or 0) > 0 for i in price_cols if i < len(v))
         rows.append(row)
         if is_line:
             if DOTTED_RE.match(serial):
@@ -684,6 +733,7 @@ def parse_generic(ws, layout: dict, require_unit_qty: bool = True) -> ParsedBoq:
         unit_hint = "quantity" if has_qty else "unit, rate or amount"
         warnings.append(f"No BOQ items were found: no row below the headings has a {unit_hint} value.")
     warnings.extend(_unit_qty_warnings(rows))
+    mark_build_up(lines)
     if plan is not None:
         plan = _assign_figures(plan, lines, row_figures, figure_problems, warnings)
     link_siblings(lines)

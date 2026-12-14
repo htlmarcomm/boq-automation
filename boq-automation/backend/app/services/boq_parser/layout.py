@@ -137,7 +137,9 @@ def role_score(header: str, role: str) -> float:
         return 0.0
     names = ROLES[role]
     if h in names:
-        return 1.0
+        # "SR", "S", "SL", "No" also name other columns (SR is the supply rate of a costing BOQ): a fuller
+        # serial heading ("Sr. No.") beside them wins.
+        return 0.9 if role == "serial" and len(h) <= 2 else 1.0
     if role == "quantity" and h.endswith(" total") and any(h.startswith(n + " ") for n in names):
         return 0.95  # "Quantity Total" beats "Quantity Level 7"
     if role != "serial" and any(len(n) > 3 and (h.startswith(n + " ") or h.endswith(" " + n)) for n in names):

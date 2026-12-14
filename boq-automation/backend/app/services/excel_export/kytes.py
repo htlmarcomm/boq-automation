@@ -1480,7 +1480,12 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
                 got = [(rows[i].location, rows[i].qty) for i in copies]
                 if len(got) != len(want) or any(a != c or not _same(b, e) for (a, b), (c, e) in zip(got, want)):
                     err(f"BOQ row {line.row.row}{under}: location quantities {got} are not the BOQ's {want}")
-                if not _same(sum(rows[i].qty or 0 for i in copies), line.row.billable_qty):
+                total_here = sum(rows[i].qty or 0 for i in copies)
+                # a breakdown row's shares are rounded to 6 decimals each (build_rows), so their sum may be
+                # a few millionths off its own quantity
+                if not (_same(total_here, line.row.billable_qty)
+                        or (not figs and main and isinstance(line.row.billable_qty, (int, float))
+                            and abs(total_here - line.row.billable_qty) < 1e-5 * max(1, len(copies)))):
                     err(f"BOQ row {line.row.row}{under}: location quantities do not add up to the item's quantity")
                 if any(group_of(i) != rows[i].location for i in copies):
                     err(f"BOQ row {line.row.row}{under}: an item is not in its location's group")

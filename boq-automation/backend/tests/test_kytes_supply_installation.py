@@ -147,3 +147,22 @@ def test_off_keeps_one_tree(template, tmp_path, monkeypatch):
     assert result["ok"], result["errors"]
     assert not info["activity_split"] and not any(r.origin == "activity" for r in rows)
     assert sum(1 for r in rows if r.kind == "item") == 4
+
+
+def test_cost_build_up_rows_are_written_under_their_item_in_both_groups(tmp_path, template):
+    """Rows under a numbered item that are its cost build-up are not mapped, but they stay in the final BOQ,
+    below their item in each group the item is in."""
+    src = client_boq(tmp_path / "b.xlsx", ["Sr. No.", "Description", "Unit", "Qty", "Rate", "Amount", "SR", "IR"], [
+        [1, "SPLIT AC UNITS", None, None, None, None, None, None],
+        [1.1, "2.3 TR Hiwall", "Nos", 2, 105000, 210000, None, None],
+        [None, "Hiwall Unit Rate", "Nos", 2, None, None, 80000, 2000],
+        [None, "Drain Pump", "Nos", 2, None, None, 3000, 500],
+    ])
+    rows, info, result = convert(src, template, tmp_path / "out.xlsx", {
+        "2.3 TR": [comp("C-1", "Hiwall unit", "Highside Supply"), comp("IN-1", "Hiwall install", "Highside Installation")]})
+    assert result["ok"], result["errors"]
+    for side in ("supply", "installation"):
+        texts = [r.text for r in rows if r.side == side and r.kind == "item"]
+        assert texts == ["2.3 TR Hiwall", "Hiwall Unit Rate", "Drain Pump"]
+    built = [r for r in rows if r.text in ("Hiwall Unit Rate", "Drain Pump")]
+    assert not any(r.kind == "component" for r in rows if r.parent is not None and rows[r.parent] in built)

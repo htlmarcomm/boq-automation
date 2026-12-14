@@ -708,7 +708,7 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                                {x.row: x.breakdown_of for x in parsed.rows if getattr(x, "breakdown_of", 0)})
     split_activity = get_settings().kytes_split_supply_installation
     if split_activity:
-        rows[:] = _by_activity(rows)
+        rows[:] = _by_activity(rows, {x.row: x.part_of for x in parsed.rows if getattr(x, "part_of", 0)})
     numbering = _number(rows, project_name, generic, parsed, line_rows)
     for i, r in enumerate(rows):  # the heading each row sits under (a location group is not a heading)
         if r.kind == "section" and r.origin not in ("location", "activity"):
@@ -886,7 +886,7 @@ def item_sides(item: KRow, kinds: list[str]) -> list[str]:
     return ["installation" if _is_installation(item.work_type) else "supply"]
 
 
-def _by_activity(rows: list[KRow]) -> list[KRow]:
+def _by_activity(rows: list[KRow], part_of: dict[int, int] | None = None) -> list[KRow]:
     """Write the final BOQ twice over: a "Supply" group with only the supply components, then an
     "Installation" group with only the installation ones.
 
@@ -898,7 +898,11 @@ def _by_activity(rows: list[KRow]) -> list[KRow]:
     are in both groups; a heading or location group left with no item is dropped. The item's Selling Rate is not counted twice: in
     both groups it is the CC supply rate under Supply and the CC installation rate under
     Installation when the BOQ divides it, else the whole rate under Supply and 0 under Installation
-    (its own Cost likewise). An item in one group only keeps its whole rate."""
+    (its own Cost likewise). An item in one group only keeps its whole rate.
+
+    A cost build-up row of an item (part_of: its source row -> the item's source row; "Hiwall Unit Rate",
+    "Drain Pump" under "2.3 TR Hiwall", not mapped) is written in every group its item is in, right
+    below it, so the final BOQ keeps the item's whole description in Supply and in Installation."""
     children: dict[int | None, list[int]] = {}
     for i, r in enumerate(rows):
         children.setdefault(r.parent, []).append(i)
@@ -907,6 +911,16 @@ def _by_activity(rows: list[KRow]) -> list[KRow]:
         if r.kind == "item":
             kinds = [component_side(rows[c]) for c in children.get(i, []) if rows[c].kind == "component"]
             sides_of[i] = item_sides(r, kinds)
+    if part_of:
+        owner_at: dict[int, int] = {}  # the item's source row -> its latest copy (one per location)
+        for i, r in enumerate(rows):
+            if r.kind != "item":
+                continue
+            own = part_of.get(r.source_row or 0)
+            if own and own in owner_at:
+                sides_of[i] = list(sides_of[owner_at[own]])
+            else:
+                owner_at[r.source_row or 0] = i
 
     memo: dict[tuple[str, int], bool] = {}
 
@@ -1453,6 +1467,10 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
             kinds = ([side_of(c.cost_sheet_type, c.class_name) for c in line.children]
                      + [side_of(m["cost_sheet_type"], m["class_name"]) for m in approved_all])
             want_sides = item_sides(rows[all_copies[0]], kinds)
+            if getattr(line.row, "part_of", 0):  # a cost build-up row is in its item's groups (_by_activity)
+                want_sides = [s for s in ("supply", "installation")
+                              if any(r.kind == "item" and r.source_row == line.row.part_of and r.side == s
+                                     for r in rows)]
             got_sides = [s for s in ("supply", "installation") if any(rows[i].side == s for i in all_copies)]
             if got_sides != want_sides:
                 err(f"BOQ row {line.row.row}: written under {', '.join(got_sides) or 'no group'}, "

@@ -51,7 +51,8 @@ def norm_header(value) -> str:
 # merged over "SUPPLY | INSTALLATION". Each is read as one of six keys: side (oc / cc) x part
 # (supply / installation / total). In the Kytes export (excel_export/kytes.py) the OC rates are the Cost
 # of the item's components (supply -> supply components, installation -> installation components) and the
-# CC rates its Selling Rate.
+# CC rates its Selling Rate. A BOQ with no CC rate heading but SRM / IRM columns (supply / installation
+# rate) has those read as its CC supply / installation rates (srm_irm_key).
 RATE_KEYS = ("oc_supply", "oc_install", "oc_total", "cc_supply", "cc_install", "cc_total")
 RATE_HEADERS = {"oc_supply": "OC Rate Supply", "oc_install": "OC Rate Installation", "oc_total": "OC Rate",
                 "cc_supply": "CC Rate Supply", "cc_install": "CC Rate Installation", "cc_total": "CC Rate"}
@@ -95,10 +96,38 @@ def rate_columns(rows: list, header_index: int) -> dict[str, int]:
                 key = rate_key(v)
                 if key and key not in found and i not in found.values():
                     found[key] = i
+    # No CC rate heading at all: SRM / IRM (supply / installation rate) columns are the CC rates.
+    if not any(k.startswith("cc_") for k in found):
+        for idx in [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]:
+            if not 0 <= idx < len(grid):
+                continue
+            for cells in ([combined_headers(grid, idx)] if idx + 1 < len(grid) else []) + [grid[idx]]:
+                for i, v in enumerate(cells):
+                    key = srm_irm_key(v)
+                    if key and key not in found and i not in found.values():
+                        found[key] = i
     for side in ("oc", "cc"):
         if f"{side}_supply" in found or f"{side}_install" in found:
             found.pop(f"{side}_total", None)
     return found
+
+
+# SRM / IRM: the supply / installation rate written as its own heading ("SRM", "IRM", "S.R.M. (Rs)",
+# "SRM Rate"). Read as the CC supply / installation rate (the Selling Rate in the Kytes export) only
+# when the BOQ has no CC rate heading; an amount, quantity or margin next to it ("SRM Amount") is not.
+_SRM_IRM = {"srm": "cc_supply", "irm": "cc_install"}
+_NOT_SRM_IRM = (_NOT_RATE - set(_SRM_IRM)) | {"oc"}
+
+
+def srm_irm_key(header) -> str | None:
+    """cc_supply for an SRM heading, cc_install for an IRM heading, else None."""
+    text = str(header or "").lower()
+    text = re.sub(r"\b([si])\s*\.?\s*r\s*\.?\s*m\b\.?", r"\1rm", text)  # "S.R.M." / "S R M" -> "srm"
+    words = set(re.sub(r"[^a-z0-9]+", " ", text).split())
+    keys = {_SRM_IRM[w] for w in words & set(_SRM_IRM)}
+    if len(keys) != 1 or words & _NOT_SRM_IRM:
+        return None
+    return keys.pop()
 
 
 def role_score(header: str, role: str) -> float:

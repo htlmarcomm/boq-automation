@@ -166,3 +166,37 @@ def test_cost_build_up_rows_are_written_under_their_item_in_both_groups(tmp_path
         assert texts == ["2.3 TR Hiwall", "Hiwall Unit Rate", "Drain Pump"]
     built = [r for r in rows if r.text in ("Hiwall Unit Rate", "Drain Pump")]
     assert not any(r.kind == "component" for r in rows if r.parent is not None and rows[r.parent] in built)
+
+
+def test_item_with_quantity_and_rate_but_no_component_gets_an_empty_component_row(tmp_path, template):
+    """Space for the component of an unmapped item: one empty yellow row, the OC rate as its Cost. Items
+    without a quantity or a rate, and cost build-up rows, get none."""
+    src = client_boq(tmp_path / "b.xlsx",
+                     ["Sr. No.", "Description", "Unit", "Qty", "OC Rate Supply", "OC Rate Installation",
+                      "CC Rate Supply", "CC Rate Installation"], [
+        [1, "AC UNITS", None, None, None, None, None, None],
+        [1.1, "Unmapped, both OC rates", "Nos", 2, 400, 50, 500, 80],
+        [1.2, "Unmapped, CC rate only", "Nos", 3, None, None, 700, None],
+        [1.3, "Unmapped, no quantity", "Nos", None, 100, 10, 120, 20],
+        [1.4, "Unmapped, no rate at all", "Nos", 4, None, None, None, None],
+        [1.5, "Mapped", "Nos", 1, 90, 5, 100, 10],
+    ])
+    rows, info, result = convert(src, template, tmp_path / "out.xlsx", {
+        "Mapped": [comp("C-1", "Unit", "Highside Supply"), comp("IN-1", "Install", "Highside Installation")]})
+    assert result["ok"], result["errors"]
+    empty = [r for r in rows if r.origin == "placeholder"]
+    by_item = {}
+    for r in empty:
+        by_item.setdefault(rows[r.parent].text, []).append((r.side or r.ph_side, r.cost, r.qty, r.item_no, r.work_type))
+    # both OC rates: one empty row of each kind, each with its own OC rate as Cost, the item's quantity
+    assert sorted(by_item["Unmapped, both OC rates"]) == [("installation", 50, 2, "", ""), ("supply", 400, 2, "", "")]
+    # a CC rate only: one empty row, Cost 0
+    assert by_item["Unmapped, CC rate only"] == [("supply", 0, 3, "", "")]
+    assert "Unmapped, no quantity" not in by_item and "Unmapped, no rate at all" not in by_item
+    assert "Mapped" not in by_item
+    assert any("empty component row" in w for w in info["warnings"])
+    # the Supply group has the empty Supply row, the Installation group the empty Installation row
+    for side, cost in (("supply", 400), ("installation", 50)):
+        g = group(rows, "Supply" if side == "supply" else "Installation")
+        mine = [r for r in g if r.origin == "placeholder" and rows[r.parent].text == "Unmapped, both OC rates"]
+        assert [(r.cost) for r in mine] == [cost]

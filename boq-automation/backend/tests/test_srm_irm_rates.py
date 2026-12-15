@@ -23,3 +23,14 @@ def test_srm_irm_are_the_cc_rates_when_there_is_no_cc_rate():
 def test_a_cc_rate_heading_wins_over_srm_irm():
     rows = [["S.No", "Description", "Unit", "Qty", "CC Rate Supply", "CC Rate Installation", "SRM", "IRM"]]
     assert rate_columns(rows, 0) == {"cc_supply": 4, "cc_install": 5}
+
+
+def test_sr_ir_are_the_oc_rates_only_beside_srm_irm():
+    from app.services.boq_parser.layout import rate_columns
+    head = ["Sr. No.", "Description", "Unit", "Qty", "SR", "IR", "SM", "IM", "SRM", "IRM", "SRA", "IRA"]
+    assert rate_columns([head], 0) == {"oc_supply": 4, "oc_install": 5, "cc_supply": 8, "cc_install": 9}
+    # no SRM / IRM: SR / IR are left alone (they may be a serial number or anything else)
+    assert rate_columns([["SR", "Description", "Unit", "Qty", "IR"]], 0) == {}
+    # an explicit OC heading wins
+    head2 = ["Sr. No.", "Description", "OC Rate Supply", "SR", "SRM"]
+    assert "oc_supply" in rate_columns([head2], 0) and rate_columns([head2], 0)["oc_supply"] == 2

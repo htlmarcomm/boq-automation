@@ -97,6 +97,7 @@ def rate_columns(rows: list, header_index: int) -> dict[str, int]:
                 if key and key not in found and i not in found.values():
                     found[key] = i
     # No CC rate heading at all: SRM / IRM (supply / installation rate) columns are the CC rates.
+    used_srm_irm = False
     if not any(k.startswith("cc_") for k in found):
         for idx in [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]:
             if not 0 <= idx < len(grid):
@@ -104,6 +105,18 @@ def rate_columns(rows: list, header_index: int) -> dict[str, int]:
             for cells in ([combined_headers(grid, idx)] if idx + 1 < len(grid) else []) + [grid[idx]]:
                 for i, v in enumerate(cells):
                     key = srm_irm_key(v)
+                    if key and key not in found and i not in found.values():
+                        found[key] = i
+                        used_srm_irm = True
+    # A BOQ whose selling rates are SRM / IRM and that has no OC heading: its SR / IR columns are the OC
+    # (cost) rates, supply / installation. (SR / IR also name a serial column elsewhere, so only here.)
+    if used_srm_irm and not any(k.startswith("oc_") for k in found):
+        for idx in [header_index, header_index + 1] + [header_index - k for k in range(1, ABOVE_HEADER + 1)]:
+            if not 0 <= idx < len(grid):
+                continue
+            for cells in ([combined_headers(grid, idx)] if idx + 1 < len(grid) else []) + [grid[idx]]:
+                for i, v in enumerate(cells):
+                    key = sr_ir_key(v)
                     if key and key not in found and i not in found.values():
                         found[key] = i
     for side in ("oc", "cc"):
@@ -117,6 +130,12 @@ def rate_columns(rows: list, header_index: int) -> dict[str, int]:
 # when the BOQ has no CC rate heading; an amount, quantity or margin next to it ("SRM Amount") is not.
 _SRM_IRM = {"srm": "cc_supply", "irm": "cc_install"}
 _NOT_SRM_IRM = (_NOT_RATE - set(_SRM_IRM)) | {"oc"}
+
+
+def sr_ir_key(header) -> str | None:
+    """oc_supply for an "SR" heading, oc_install for an "IR" heading ("S.R.", "SR Rate"), else None."""
+    compact = re.sub(r"[^a-z0-9]+", "", str(header or "").lower())
+    return {"sr": "oc_supply", "srrate": "oc_supply", "ir": "oc_install", "irrate": "oc_install"}.get(compact)
 
 
 def srm_irm_key(header) -> str | None:

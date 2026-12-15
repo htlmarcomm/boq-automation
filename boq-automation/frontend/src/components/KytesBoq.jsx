@@ -86,6 +86,7 @@ function Summary({ rec }) {
   const figures = [
     ["Sections", s.sections], ["BOQ items", s.parent_items],
     ["Components", s.components, s.components_existing ? `${s.components_approved ?? 0} approved here, ${s.components_existing} already in the BOQ` : null],
+    ...(s.components_empty ? [["Empty component rows", s.components_empty, "Items with a quantity and a rate but no mapped component: a yellow row is left under each, to fill in Kytes"]] : []),
     ["Rows written", s.rows], ["Fields populated", s.fields_populated], ["Left blank", s.fields_blank, "No value in the source BOQ"],
   ].filter(([, value]) => value !== undefined);
   const floorText = s.floor_names?.length > 1

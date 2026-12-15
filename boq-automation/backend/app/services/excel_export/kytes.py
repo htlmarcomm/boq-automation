@@ -252,7 +252,7 @@ def match_uom(raw: str, allowed: list[str]) -> tuple[str, bool]:
 @dataclass
 class KRow:
     kind: str  # section | item | component
-    origin: str  # project | boq | existing | approved | category | location (a floor / level group heading)
+    origin: str  # project | boq | existing | approved | placeholder | category | location (a floor / level group heading)
     text: str  # section text, item description, component description
     ref: str = ""
     parent: int | None = None  # index of the parent row
@@ -284,6 +284,7 @@ class KRow:
     side: str = ""  # supply | installation: the Supply or Installation group the row is written in
     rate_supply: float | int | None = None  # the BOQ item's CC supply rate, when the BOQ divides its CC rate
     rate_install: float | int | None = None  # the BOQ item's CC installation rate, likewise
+    ph_side: str = ""  # a placeholder component: the Supply / Installation group it belongs to (see placeholders)
 
 
 @dataclass
@@ -591,6 +592,39 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                     nb_qty=None if generic else _num(e.get("non_billable_qty")),
                     source_row=c.row, source_ref=c.unique_no, line_row=line_row)
 
+    ph_notes: dict[str, list[int]] = {"rows": [], "with_oc": []}
+
+    def placeholders(line, item_index: int, item: KRow) -> list[KRow]:
+        """Space for the component(s) of a BOQ item that has none mapped, for the user to fill in later.
+
+        Only a BOQ item that has a quantity and a rate (its CC / Rate column, or an OC rate) gets it: one
+        empty component row, in yellow like any component, with the item's description, quantity and unit,
+        and no Item No. or Cost Sheet Type. The item's OC rate is its Cost, as for any component: OC
+        supply rate on a Supply row, OC installation rate on an Installation row (so when the BOQ has
+        both, there is one row of each); an undivided OC rate on the first row, a Supply one. With no OC
+        rate the Cost is 0. A cost build-up row (part_of, never mapped by design), a non-billable row and a
+        BOQ of the Kytes Sales BOM format get none."""
+        r, x = line.row.row, line.row
+        if not generic or getattr(x, "part_of", 0) or getattr(x, "non_billable", ""):
+            return []
+        if not isinstance(item.qty, (int, float)) or item.qty <= 0:
+            return []
+        s_oc, i_oc, t_oc = oc_cc(r, "oc_supply"), oc_cc(r, "oc_install"), oc_cc(r, "oc_total")
+        if not (item.selling_rate or s_oc or i_oc or t_oc):
+            return []
+        if s_oc is not None or i_oc is not None:
+            plan_ = [(s, c) for s, c in (("supply", s_oc), ("installation", i_oc)) if c is not None]
+        else:
+            sides = [s for s, c in (("supply", item.rate_supply), ("installation", item.rate_install)) if c]
+            plan_ = [(s, t_oc if n == 0 else None) for n, s in enumerate(sides or ["supply"])]
+        out = [KRow("component", "placeholder", "", parent=item_index, work_type="", qty=item.qty, uom=item.uom,
+                    cost=round(c, 6) if c else 0, sb_description=item.text, line_row=r, ph_side=s)
+               for s, c in plan_]
+        ph_notes["rows"].append(r)
+        if any(c for _, c in plan_):
+            ph_notes["with_oc"].append(r)
+        return out
+
     def add_line_components(line, item_index: int, data: LineData | None, item: KRow) -> None:
         seen = set()
         kids: list[KRow] = []
@@ -608,7 +642,10 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
                              item_no=m["item_no"], class_name=m["class_name"], sb_brief=_clean(m["item_brief"]),
                              sb_description=item.text, line_row=line.row.row))
         kids.sort(key=lambda k: _type_rank(k.work_type))
-        apply_oc(kids, line.row.row)
+        if not kids:
+            kids = placeholders(line, item_index, item)  # their Cost is the OC rate already
+        else:
+            apply_oc(kids, line.row.row)
         rows.extend(kids)
         r = line.row.row
         if plan is None:
@@ -694,6 +731,13 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
 
     def listing(nums: list[int]) -> str:
         return ", ".join(map(str, nums[:12])) + (f" and {len(nums) - 12} more" if len(nums) > 12 else "")
+    if ph_notes["rows"]:
+        found = sorted(set(ph_notes["rows"]))
+        with_oc = len(set(ph_notes["with_oc"]))
+        warnings_.append(f"{len(found)} BOQ item(s) have a quantity and a rate but no mapped component: an empty "
+                         f"component row (yellow, no Item No. or Cost Sheet Type) is left under each for you to fill in "
+                         f"Kytes; {with_oc} of them carry the OC rate as Cost (BOQ rows {listing(found)}). "
+                         "Fill or delete these rows before importing.")
     if oc_notes["unplaced"]:
         found = sorted(set(oc_notes["unplaced"]))
         warnings_.append(f"{len(found)} BOQ item(s) have an OC supply or installation rate but no component of that "
@@ -889,7 +933,10 @@ ACTIVITY_HEADINGS = {"supply": "Supply", "installation": "Installation"}
 
 
 def component_side(r: KRow) -> str:
-    """The group a component is written in: Installation for an installation type, Supply otherwise."""
+    """The group a component is written in: Installation for an installation type, Supply otherwise. A
+    placeholder (an empty component row, no type yet) is in the group of the cost it stands for."""
+    if r.origin == "placeholder":
+        return r.ph_side or "supply"
     return "installation" if _is_installation(r.work_type, r.class_name) else "supply"
 
 
@@ -1481,7 +1528,8 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
         # (by its own type when it has none), and each group holds only that kind.
         if any(rows[i].side for i in all_copies):
             kinds = ([side_of(c.cost_sheet_type, c.class_name) for c in line.children]
-                     + [side_of(m["cost_sheet_type"], m["class_name"]) for m in approved_all])
+                     + [side_of(m["cost_sheet_type"], m["class_name"]) for m in approved_all]
+                     + [component_side(r) for r in comps_of_line.get(line.row.row, []) if r.origin == "placeholder"])
             want_sides = item_sides(rows[all_copies[0]], kinds)
             if getattr(line.row, "part_of", 0):  # a cost build-up row is in its item's groups (_by_activity)
                 want_sides = [s for s in ("supply", "installation")
@@ -1561,6 +1609,10 @@ def verify(tpl: Template, output: str | Path, rows: list[KRow], parsed: ParsedBo
     for r in rows:
         if r.kind == "component":
             at = f"BOQ row {r.line_row}: component {r.item_no or r.item_name[:40]!r}"
+            if r.origin == "placeholder":  # empty on purpose: filled in Kytes later
+                if not r.uom_written:
+                    err(f"{at} (empty component row) has no UOM")
+                continue
             if not r.item_no:
                 err(f"{at} has no Item No.")
             if not r.work_type:
@@ -1609,7 +1661,8 @@ def summarise(tpl: Template, rows: list[KRow], output: str | Path, info: dict, r
         "floors": info.get("floors", "separate"), "floor_names": info.get("floor_names", []),
         "categories": list(dict.fromkeys(r.text for r in rows if r.category and r.origin != "activity")),
         "parent_items": sum(1 for r in rows if r.kind == "item"),
-        "components": len(components),
+        "components": sum(1 for r in components if r.origin != "placeholder"),
+        "components_empty": sum(1 for r in components if r.origin == "placeholder"),
         "components_existing": sum(1 for r in components if r.origin == "existing"),
         "components_approved": sum(1 for r in components if r.origin == "approved"),
         "rows": len(rows), "fields_populated": filled, "fields_blank": blank,

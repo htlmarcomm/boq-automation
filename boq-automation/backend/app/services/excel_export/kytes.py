@@ -310,49 +310,6 @@ def _type_rank(cost_sheet_type: str) -> int:
     return TYPE_ORDER.index(t) if t in TYPE_ORDER else len(TYPE_ORDER)
 
 
-def _order_items_by_type(rows: list[KRow]) -> None:
-    """Within a heading, run of consecutive BOQ items (each with its components) is put in the order
-    Highside Supply, Lowside Supply, Highside Installation, Lowside Installation. An item ranks by its
-    best-ranked component (its own Cost Sheet Type when it has none); the sort is stable, headings
-    never move and no item leaves its heading. Rows are modified in place."""
-    n = len(rows)
-    blocks: list[tuple[int, int]] = []  # (start, end) of each item with its components
-    i = 0
-    while i < n:
-        j = i + 1
-        if rows[i].kind == "item":
-            while j < n and rows[j].kind == "component" and rows[j].parent == i:
-                j += 1
-        blocks.append((i, j))
-        i = j
-
-    def rank(b: tuple[int, int]) -> int:
-        comps = [_type_rank(r.work_type) for r in rows[b[0] + 1:b[1]]]
-        return min(comps) if comps else _type_rank(rows[b[0]].work_type)
-
-    order: list[tuple[int, int]] = []
-    k = 0
-    while k < len(blocks):
-        if rows[blocks[k][0]].kind != "item":
-            order.append(blocks[k])
-            k += 1
-            continue
-        run = [blocks[k]]
-        k += 1
-        while k < len(blocks) and rows[blocks[k][0]].kind == "item" and rows[blocks[k][0]].parent == rows[run[0][0]].parent:
-            run.append(blocks[k])
-            k += 1
-        order.extend(sorted(run, key=rank))
-    new_index = {}
-    for s, e in order:
-        for old in range(s, e):
-            new_index[old] = len(new_index)
-    old_rows = list(rows)
-    rows[:] = [dataclasses.replace(old_rows[old], parent=None if old_rows[old].parent is None
-                                   else new_index[old_rows[old].parent])
-               for s, e in order for old in range(s, e)]
-
-
 def _extra_cells(path: str | Path, sheet: str, header_row: int, layout: dict | None) -> dict[int, dict]:
     """Per sheet row: rate, remarks, payment term, OC / CC supply rates, when the BOQ has those columns."""
     first = max(1, header_row - ABOVE_HEADER)
@@ -757,7 +714,8 @@ def build_rows(parsed: ParsedBoq, source: str | Path, lines: dict[int, LineData]
         listed = ", ".join(map(str, untyped[:12])) + (f" and {len(untyped) - 12} more" if len(untyped) > 12 else "")
         warnings_.append(f"{len(untyped)} non-billable row(s) have no Cost Sheet Type: nothing they belong to has one "
                          f"(BOQ rows {listed}); fill it in Kytes")
-    _order_items_by_type(rows)
+    # BOQ items stay in the BOQ's own order. (They used to be sorted by the type of their components, which
+    # moved an item with a Lowside Supply component ahead of the items above it that had none.)
     if plan is not None and split_lines:
         rows[:] = _by_location(rows, plan.names, {r: plan.quantities[r] for r in split_lines},
                                {x.row: x.breakdown_of for x in parsed.rows if getattr(x, "breakdown_of", 0)})

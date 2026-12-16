@@ -200,3 +200,24 @@ def test_item_with_quantity_and_rate_but_no_component_gets_an_empty_component_ro
         g = group(rows, "Supply" if side == "supply" else "Installation")
         mine = [r for r in g if r.origin == "placeholder" and rows[r.parent].text == "Unmapped, both OC rates"]
         assert [(r.cost) for r in mine] == [cost]
+
+
+def test_items_stay_in_the_boqs_own_order_whatever_their_components(tmp_path, template):
+    """An item with a Lowside Supply component is not moved ahead of the items above it that have none."""
+    src = client_boq(tmp_path / "b.xlsx", ["Sr. No.", "Description", "Unit", "Qty", "Rate"], [
+        [1, "PIPING", None, None, None],
+        ["e", "19.1 mm insulation", "Rm", 100, 10],
+        ["f", "15.9 mm insulation", "Rm", 200, 10],
+        ["g", "12.7 mm insulation", "Rm", 400, 10],
+        ["h", "9.5 mm insulation", "Rm", 300, 10],
+        ["i", "6 mm insulation", "Rm", 200, 10],
+        [9, "Control wiring", "Lot", 1, 10],
+        [10, "MS stand support", "Set", 9, 10],
+    ])
+    rows, info, result = convert(src, template, tmp_path / "out.xlsx", {
+        "19.1 mm": [comp("C-1", "Piping", "Lowside Supply")], "15.9 mm": [comp("C-2", "Piping", "Lowside Supply")],
+        "6 mm": [comp("C-3", "Piping", "Lowside Supply")], "MS stand": [comp("C-4", "Support", "Lowside Supply")]})
+    assert result["ok"], result["errors"]
+    items = [r.text for r in rows if r.kind == "item"]
+    assert items == ["19.1 mm insulation", "15.9 mm insulation", "12.7 mm insulation", "9.5 mm insulation",
+                     "6 mm insulation", "Control wiring", "MS stand support"]
